@@ -31,6 +31,8 @@ Markdown 笔记
 
 分块计划会排序、裁掉重复区间并补齐缺口，超过 `maxChunks` 时合并相邻块以保留已知行号。获取代理运行内置脚本，按保存文本的字符数计算整行分界，统计不可用时回退按行数均衡。字符数只是 token 数和工作量的近似值，超长单行不会拆分。插件工具入口还会将代理声明的总行数与实际保存文件比较；行数未知、不一致或文件不能稳定读取时，`coverageComplete` 与 `qualityPassed` 为 false。
 
+以上描述为字符回退路径。插件入口默认尝试模型预算规划，有明确容量时按 Token 预算动态分块、分页读并在必要时分层汇总；不会为满足 maxChunks 而超出规划预算。详情见 [上下文预算设计](CONTEXT_BUDGET.md)。
+
 程序检查 frontmatter、章节和篇幅；独立核验代理读取本次原文并提交分块摘录及第 4 节逐字引文证据。插件工具入口在获取完成后和核验后读取受限的本次文件，检查行数、文件是否变化，以及每条引文和原文摘录是否出现在标注行范围；只规范化空白，内容不做模糊匹配。单独的 `pass: true` 无法通过检查。文件必须位于本次 `tempDir/run-*/input.txt`，为最多 32 MiB 的有效 UTF-8 普通文件；符号链接、不稳定文件、过长引用范围或读取失败均不视为已验证。裸 workflow 无宿主文件访问，需检查引文时返回 `unverified` 且质量未通过。程序不能保证语义、非第 4 节引文或提取来源完整性；修订为空或退化时保留上一份有效成稿。
 
 `sourceStatus` 区分 `complete`（取得文本与用户本次提供的本地纯文本逐字节一致）、`partial`（已知缺口）和 `unknown`（完整性未确认）。视频来源保持 `unknown`，除非已知仅有简介或其他部分内容；字幕或转写本身不能证明覆盖音频。兼容字段 `sourceComplete` 仅在 `complete` 时为 true。`citationVerification.status` 为 `verified`、`mismatch`、`unverified` 或 `not_applicable`；`unknown` 来源上的其他质量检查可以通过，但不能当作原始资料完整的证明。详见 [质量基准](../benchmarks/quality/README.md)。

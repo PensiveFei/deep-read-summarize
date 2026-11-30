@@ -5,6 +5,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### 新增
+
+- 插件入口可根据 DSH 可用模型元数据或显式容量配置启用 Token 预算分块；支持可选的本地 Hugging Face tokenizer 和 OpenAI tiktoken 适配，缺少对应 tokenizer 时使用保守的 UTF-8 字节估算，缺少容量时保留字符分块。
+- 动态分块优先保留章节、段落、围栏代码、显示公式与表格边界；规划分页读取、保留原文行号，并在块数与容量不能同时满足时明确失败。
+- 精读、汇总、核验与修订增加输入预算预检；必要时执行有轮次上限的分层汇总。输出 contextBudget 规划指标与降级原因，不将其表述为实际 API 用量或上下文保证。
+
 ## [0.7.0] — 2026-11-30
 
 新增博客文章与代码仓库精读，并为论文的关键结果保留实验条件和原文位置。

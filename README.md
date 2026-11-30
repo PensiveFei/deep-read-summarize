@@ -116,6 +116,7 @@ https://arxiv.org/abs/2307.09042
 | `minWords` | `2500` | 最低篇幅要求；检查规则按中文字符和其他文字的词计算 |
 | `fastMode` | `false` | 开启后省略批判性分析、个人应用和延伸阅读章节 |
 | `maxChunks` | `4` | 分块数量上限，最大为 12；不是并发数 |
+| `contextBudget` | `auto` | 模型容量已知时按 Token 预算分块；也可显式配置或关闭 |
 | `readConcurrency` | `3` | 精读并发上限；并发更高不一定更快 |
 | `readRetries` | `1` | 单个精读块失败时的额外重试次数，范围 0–3 |
 | `resumeReads` | `false` | 保存已完成的精读块，以便失败或中断后续跑；仅插件工具入口支持 |
@@ -127,7 +128,7 @@ https://arxiv.org/abs/2307.09042
 | `whisperModel` / `language` | `small` / `zh` | 选择转写模型和语言；英文视频可显式指定 `en` |
 | `device` / `cpuThreads` | `cpu` / `0` | 选择转写设备和 CPU 线程策略 |
 | `transcriptCache` | `true` | 相同音频及匹配配置时复用已验证的转写缓存 |
-| `parallelQuality` | `false` | 显式启用并行原文核验；默认保留原核验路径 |
+| `parallelQuality` | `false` | 显式启用并行原文核验；预算模式下多块自动独立核验 |
 | `readCache` | `false` | 可选的跨次精读缓存；仅插件工具入口支持 |
 
 直接调用时可用 `options: { "lengthMode": "concise" }`。同一次调用显式提供的 `minWords`、`fastMode` 优先于预设；例如加上 `"fastMode": false` 可保留完整章节。简洁模式尽量接近最低篇幅，但不限制最大字数。
@@ -137,6 +138,21 @@ https://arxiv.org/abs/2307.09042
 需要断点续跑时，使用同一输入和配置开启 `options: { "resumeReads": true, "readCacheIdentity": "供应商/固定模型版本;输出设置" }`，其中身份内容须替换成实际使用的模型及设置。每个精读块成功后即单独保存；中断或部分失败后用相同设置再次调用，只重跑没有匹配记录的块。每次仍会重新获取原文，并在成稿后执行独立核验；原文、分块提示或模型身份不同就不会复用。记录默认关闭，明文保存在 `tempDir/.read-checkpoints-v1`，可能包含原文摘录，可删除该目录清理。`readResume` 会报告复用、保存和未能保存的数量；未保存的块下次需要重跑。裸 workflow 只支持块内重试，不支持跨次续跑。
 
 其他选项包括 `frontmatter`（`obsidian`、`generic`、`minimal`）和 `tempDir`。高级选项、取值范围、转写缓存和自定义解析器可参考[完整配置与技术参考](https://github.com/PensiveFei/deep-read-summarize/blob/main/docs/README-reference.zh.md)。
+
+### Token 与结构感知分块
+
+默认尝试从 DSH 获取主代理的模型容量（适用于继承同一模型的子代理）。无法获取容量时沿用字符分块；容量已知但没有对应 tokenizer 时采用保守的 UTF-8 字节估算。可选安装本地 tokenizer 适配库；不会自动下载模型文件。
+
+例如，实际子代理窗口为 65,536 Token 时，可显式设置 `options`：
+
+```json
+{
+  "contextBudget": { "contextWindow": 65536, "outputReserve": 8192, "targetTokens": 12000 },
+  "maxChunks": 8
+}
+```
+
+预算分块只在插件工具入口启用，保留行号、分页读取，尽量避免切断章节、段落、代码或公式。不能在容量和块数上限内覆盖全部已取得原文时明确返回错误，不会静默截断。详情见 [上下文预算设计](docs/CONTEXT_BUDGET.md)。
 
 ## 时间、费用与隐私
 
