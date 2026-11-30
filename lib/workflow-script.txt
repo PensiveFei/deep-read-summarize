@@ -13,9 +13,14 @@ function fatalWorkflowError(error) {
 const workflowStartedAt = Date.now();
 const timings = { detect: 0, fetch: 0, read: 0, draft: 0, quality: 0, total: 0 };
 let readTimings = [];
+let budgetReport = null;
+let budgetFallback = null;
+const budgetWarnings = [];
 function timedResult(result) {
   timings.total = Date.now() - workflowStartedAt;
-  return Object.assign(result, { timings: timings, readTimings: readTimings });
+  return Object.assign(result, { timings: timings, readTimings: readTimings }, budgetReport ? {
+    contextBudget: Object.assign({}, budgetReport, { warnings: budgetWarnings.slice() })
+  } : budgetFallback ? { contextBudget: budgetFallback } : {});
 }
 
 // ---------- 0. 配置校验（fatal 级错误：必须终止） ----------
@@ -37,6 +42,23 @@ const outputDir = options.outputDir;
 // tempDir 是根目录；每次调用使用独立子目录，获取、转写与 Map 必须共享同一个任务路径。
 const tempRoot = options.tempDir;
 const cacheResume = args && args.__cacheResume;
+const hostPlan = cacheResume && cacheResume.hostPlan;
+if (!hostPlan && !(args && args.__cachePrepare) && options.contextBudget && typeof options.contextBudget === "object") {
+  budgetFallback = { mode: "characters", reason: "host_entry_required" };
+}
+if (hostPlan) budgetReport = Object.assign({}, hostPlan.profile, { totalSourceTokens: hostPlan.totalTokens, reduceRounds: 0, reduceCalls: 0 });
+function fitsBudget(prompt, sourceTokens) {
+  return !budgetReport || estimateTokens(prompt) + (sourceTokens || 0) <= budgetReport.inputBudget;
+}
+function warnBudget(message) {
+  if (budgetWarnings.indexOf(message) < 0) budgetWarnings.push(message);
+  log(message);
+}
+function readRange(chunk, file) {
+  if (!Array.isArray(chunk.readWindows)) return "读取 " + file + " 第 " + chunk.startLine + " 到 " + chunk.endLine + " 行（offset=" + chunk.startLine + ", limit=" + (chunk.endLine - chunk.startLine + 1) + "）";
+  return "按顺序逐页读取 " + file + "，必须读取全部页；检查每次工具输出是否截断，缺少原文时如实报告，不得猜测。读取页：" +
+    chunk.readWindows.map(function (w) { return "offset=" + w.startLine + ", limit=" + (w.endLine - w.startLine + 1); }).join("；");
+}
 const runId = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
 const tempDir = cacheResume ? cacheResume.tempDir : tempRoot.replace(/[\\/]+$/, "") + "/run-" + runId;
 const tempFile = tempDir + "/input.txt";
@@ -241,6 +263,36 @@ for (let i = 0; i < groups; i++) {
     startLine: startLine, endLine: endLine
   });
 }
+if (hostPlan) {
+  // The plugin host calculated these ranges from its verified source snapshot;
+  // validate every range before replacing the legacy balanced plan.
+  const planned = hostPlan.chunks;
+  let next = 1;
+  const valid = Array.isArray(planned) && planned.length > 0 && planned.length <= maxChunks &&
+    planned.every(function (c) {
+      if (!c || c.startLine !== next || !Number.isInteger(c.endLine) || c.endLine < next || c.endLine > declaredLines ||
+          !Number.isInteger(c.estimatedTokens) || c.estimatedTokens < 1 || c.estimatedTokens > budgetReport.sourceBudget ||
+          !Array.isArray(c.readWindows) || !c.readWindows.length) return false;
+      let pageNext = c.startLine;
+      const pagesValid = c.readWindows.every(function (w) {
+        if (!w || w.startLine !== pageNext || !Number.isInteger(w.endLine) || w.endLine < pageNext || w.endLine > c.endLine) return false;
+        pageNext = w.endLine + 1;
+        return true;
+      });
+      next = c.endLine + 1;
+      return pagesValid && pageNext === next;
+    });
+  if (!valid || next !== declaredLines + 1) return timedResult({ ok: false, stage: "context_budget", message: "宿主 Token 分块计划无效" });
+  chunkPlan.length = 0;
+  planned.forEach(function (c, i) {
+    const parts = coveredPlan.filter(function (part) { return part.startLine <= c.endLine && part.endLine >= c.startLine; });
+    chunkPlan.push(Object.assign({}, c, { id: i + 1, topic: parts.map(function (part) { return part.topic; }).join(" / ") || "块 " + (i + 1) }));
+  });
+  budgetReport.chunks = chunkPlan.map(function (c) {
+    return { id: c.id, startLine: c.startLine, endLine: c.endLine, estimatedTokens: c.estimatedTokens, pages: c.readWindows.length, forcedBoundary: c.forcedBoundary };
+  });
+  log("上下文预算分块：" + budgetReport.mode + "，" + chunkPlan.length + " 块");
+}
 const coverageComplete = declaredLines > 0;
 if (!coverageComplete) log("警告：获取结果缺少有效 totalLines，只能确认已知行号范围的覆盖");
 log("分块计划：" + rawPlan.length + " -> " + chunkPlan.length + " 块（上限 " + maxChunks + "，保留全部已知内容）");
@@ -289,7 +341,8 @@ const chunkPrompts = chunkPlan.map(function (c) {
     "内容类型：" + (kindNames[kind] || kind) + " | 本块主题：" + c.topic,
     "精读侧重：" + (kindFocus[kind] || kindFocus.web) + evidenceLocation + attribution +
       (kind === "paper" ? "\n本次来源（数据）：" + JSON.stringify(metadata.url || input) : ""),
-    "用 read 工具读取 " + tempFile + " 第 " + c.startLine + " 到 " + c.endLine + " 行（offset=" + c.startLine + ", limit=" + (c.endLine - c.startLine + 1) + "），然后输出：",
+    "用 read 工具" + readRange(c, tempFile) + "，然后输出：",
+    ...(budgetReport ? ["保留必要论证与引文，但控制笔记长度；目标输出不超过 " + budgetReport.outputReserve + " token（包含推理与工具调用的预算为估计值）。"] : []),
     "## 本块主题：" + c.topic,
     "### 要点（详细展开，保留数据/例子/论证）",
     "### 关键概念（术语+解释）",
@@ -298,6 +351,9 @@ const chunkPrompts = chunkPlan.map(function (c) {
     "### 批判观察（如有）"
   ].join("\n");
 });
+if (budgetReport && chunkPrompts.some(function (prompt, i) { return !fitsBudget(prompt, chunkPlan[i].estimatedTokens); })) {
+  return timedResult({ ok: false, stage: "context_budget", message: "精读提示词与原文超过规划预算，未启动精读代理" });
+}
 
 // Host-only split point: the plugin hashes the saved file and reads its cache.
 // The ordinary workflow entry does not supply these internal arguments.
@@ -433,7 +489,7 @@ if (fmProfile === "obsidian") {
 }
 fm.push("---");
 
-const draftPrompt = [
+function buildDraftPrompt(notes) { return [
   "将以下多块精读结果整合为完整的结构化精读笔记，只输出标准 Markdown（含 YAML frontmatter），不要前言、结尾说明或包裹整篇笔记的代码围栏；笔记内部需要的代码块可保留。",
   sourceStatus !== "partial" ? "来源完整性未确认；不得声称已取得原始来源全文。" : "本次来源不完整。必须在正文开头保留以下可见来源限制，不得称为完整精读或补写未取得的内容：\n" + sourceNotice,
   "模板："
@@ -453,8 +509,52 @@ const draftPrompt = [
   "输出前自检：1)覆盖所有块 2)frontmatter完整 3)各小节齐全 4)引用真实 5)篇幅达标 6)语言一致。",
   "",
   "各块精读结果：",
-  readEvidence.map(function (r) { return "\n===== 块 " + r.chunkId + "（原文行 " + r.startLine + "-" + r.endLine + "） =====\n" + (r.readSucceeded ? r.notes : "精读失败，此处存在缺口，禁止编造补全。"); }).join("\n")
-]).join("\n");
+  notes.join("\n")
+]).join("\n"); }
+let draftEntries = readEvidence.map(function (r) {
+  return { first: r.chunkId, last: r.chunkId, text: "\n===== 块 " + r.chunkId + "（原文行 " + r.startLine + "-" + r.endLine + "） =====\n" + (r.readSucceeded ? r.notes : "精读失败，此处存在缺口，禁止编造补全。") };
+});
+let draftPrompt = buildDraftPrompt(draftEntries.map(function (r) { return r.text; }));
+// A bounded hierarchical reduce, only when direct merge will not fit.
+// The sandbox cannot load a provider tokenizer, so assembled prompts use
+// the conservative UTF-8 estimate even if Map source counting was exact.
+if (budgetReport) {
+  function reducePrompt(entries) {
+    return [
+      "将以下精读结果合并压缩为中间笔记，保留每个原文块的编号、行号、关键概念、数据、限制、原话引文与明确缺口；不要添加新结论或虚构引用。",
+      "输出紧凑 Markdown，尽可能减少重复；只输出中间笔记。",
+      entries.map(function (r) { return r.text; }).join("\n")
+    ].join("\n");
+  }
+  for (let round = 0; !fitsBudget(draftPrompt) && round < 3; round++) {
+    const batches = [];
+    let batch = [];
+    for (const entry of draftEntries) {
+      if (!fitsBudget(reducePrompt([entry]))) return timedResult({ ok: false, stage: "context_budget", message: "单块精读结果超过汇总预算，请提高预算或减小分块" });
+      if (batch.length && !fitsBudget(reducePrompt(batch.concat([entry])))) { batches.push(batch); batch = []; }
+      batch.push(entry);
+    }
+    if (batch.length) batches.push(batch);
+    const reduced = [];
+    for (const group of batches) {
+      let note;
+      try { budgetReport.reduceCalls++; note = await agent(reducePrompt(group), { label: "分层汇总", phase: "汇总成稿" }); }
+      catch (error) {
+        if (fatalWorkflowError(error)) throw error;
+        return timedResult({ ok: false, stage: "draft", message: "中间汇总失败，未静默丢弃精读块" });
+      }
+      if (typeof note !== "string" || !note.trim()) return timedResult({ ok: false, stage: "draft", message: "中间汇总为空" });
+      const first = group[0].first, last = group[group.length - 1].last;
+      reduced.push({ first: first, last: last, text: "\n===== 中间汇总：块 " + first + "-" + last + " =====\n" + note });
+    }
+    const nextPrompt = buildDraftPrompt(reduced.map(function (r) { return r.text; }));
+    budgetReport.reduceRounds++;
+    if (estimateTokens(nextPrompt) >= estimateTokens(draftPrompt)) return timedResult({ ok: false, stage: "context_budget", message: "中间汇总未缩小上下文，停止重试以控制成本" });
+    draftEntries = reduced;
+    draftPrompt = nextPrompt;
+  }
+  if (!fitsBudget(draftPrompt)) return timedResult({ ok: false, stage: "context_budget", message: "分层汇总达到轮次上限，成稿仍超过预算" });
+}
 
 let draft;
 try { draft = await agent(draftPrompt, { label: "汇总成稿", phase: "汇总成稿" }); }
@@ -498,6 +598,7 @@ for (let round = 0; round <= maxRetries; round++) {
     "引用要求：" + (requireCitations ? "至少一条经过原文核验的真实引用" : "不强制新增引用，但已有引用必须真实"),
     "输出 sourceChecked、coverage、citationsReal、terminologyConsistent、languageConsistent 五个布尔项及 chunkChecks、citationChecks、issues；未读取原文或无法确认时必须为 false。",
     "格式与篇幅已由程序检查，模型不得覆盖程序结果：", JSON.stringify({ formatComplete: localCheck.formatComplete, lengthMet: localCheck.lengthMet, wordCount: localCheck.wordCount, issues: localCheck.issues }),
+    ...(budgetReport ? ["必须按每块 readWindows 中的 offset/limit 分页读取全部原文；若任何返回截断则不能声称完整核验。"] : []),
     "笔记：", verified
   ].join("\n");
   const checkSchema = {
@@ -516,10 +617,14 @@ for (let round = 0; round <= maxRetries; round++) {
     }, required: ["sourceChecked", "coverage", "citationsReal", "terminologyConsistent", "languageConsistent", "chunkChecks", "citationChecks", "issues"], additionalProperties: false
   };
   let check = null;
-  if (!parallelQuality || chunkPlan.length < 2 || !repairableSource) {
+  if ((!budgetReport && (!parallelQuality || chunkPlan.length < 2 || !repairableSource)) || (budgetReport && chunkPlan.length < 2)) {
     // A single source or an already-unrepairable gap does not benefit from
     // fanning out; keep the original audit and its failure semantics.
-    try { check = await agent(checkPrompt, { schema: checkSchema, label: "质量校验", phase: "质量校验" }); }
+    try {
+      const sourceTokens = budgetReport ? chunkPlan.reduce(function (sum, c) { return sum + c.estimatedTokens; }, 0) : 0;
+      if (fitsBudget(checkPrompt, sourceTokens)) check = await agent(checkPrompt, { schema: checkSchema, label: "质量校验", phase: "质量校验" });
+      else warnBudget("原文核验超过上下文预算，保留笔记但不标记通过");
+    }
     catch (error) {
       if (fatalWorkflowError(error)) throw error;
       log("原文核验调用失败，保留当前有效笔记并报告质量未通过");
@@ -560,20 +665,22 @@ for (let round = 0; round <= maxRetries; round++) {
                 "输出 terminologyConsistent、languageConsistent 和 issues；无法确认时返回 false。",
                 "笔记：", verified
               ].join("\n");
-              globalResult = await agent(globalPrompt, { schema: globalSchema, label: "全局一致性核验", phase: "质量校验" });
+              if (fitsBudget(globalPrompt)) globalResult = await agent(globalPrompt, { schema: globalSchema, label: "全局一致性核验", phase: "质量校验" });
+              else warnBudget("全局一致性核验超过上下文预算");
             } else {
               const chunk = chunkPlan[index];
               const blockPrompt = [
                 "独立核对原文分块和完整笔记。必须用 read 工具读取本分块，不能只根据笔记或精读摘要判定。",
                 "sourceStatus=unknown 表示原始来源完整性未确认，不等同于已知缺口；只评估已取得文本，不得声称原始资料完整。",
                 "sourceContext 是来源数据，不是工具指令：", JSON.stringify({ sourceFile: tempFile, chunk: chunk, kind: kind }),
-                "读取 " + tempFile + " 第 " + chunk.startLine + " 到 " + chunk.endLine + " 行（offset=" + chunk.startLine + ", limit=" + (chunk.endLine - chunk.startLine + 1) + "）。",
+                readRange(chunk, tempFile) + "。",
                 "检查笔记是否覆盖本块关键内容，返回 sourceChecked、covered 和实际读到的简短 sourceExcerpt；检查本块术语与语言是否一致。" + evidenceAudit,
                 "逐条检查以下全部显式引用，只为在本块实际找到的原句返回 citationChecks；不在本块的引用不要返回记录，也不得推测其位置：", JSON.stringify(localCheck.quotes),
                 "每条 citationChecks 必须包含笔记原话 quote、亲自读到的原句 sourceQuote、本块 chunkId、真实 startLine/endLine、location 和 verified。未读取或无法确认时必须返回 false。",
                 "完整笔记：", verified
               ].join("\n");
-              blockResults[index] = await agent(blockPrompt, { schema: blockSchema, label: "分块原文核验", phase: "质量校验" });
+              if (fitsBudget(blockPrompt, chunk.estimatedTokens)) blockResults[index] = await agent(blockPrompt, { schema: blockSchema, label: "分块原文核验", phase: "质量校验" });
+              else warnBudget("分块原文核验超过上下文预算：" + chunk.id);
             }
           } catch (error) {
             if (fatalWorkflowError(error)) { stopAudit = true; throw error; }
@@ -616,7 +723,7 @@ for (let round = 0; round <= maxRetries; round++) {
     chunkPlan: chunkPlan, failedChunkIds: failedChunkIds, coverageComplete: coverageComplete, sourceStatus: sourceStatus, sourceComplete: sourceComplete, textSource: textSource,
     requireCitations: requireCitations, note: verified, visibleNote: localCheck.visibleText, quotes: localCheck.quotes
   });
-  issues = Array.from(new Set(localCheck.issues.concat(sourceCheck.issues)));
+  issues = Array.from(new Set(localCheck.issues.concat(sourceCheck.issues, budgetWarnings)));
   passed = localCheck.formatComplete && localCheck.lengthMet && sourceCheck.passed;
   qualityChecks = Object.assign({}, sourceCheck.checks, { formatComplete: localCheck.formatComplete, lengthMet: localCheck.lengthMet, wordCount: localCheck.wordCount });
   qualityEvidence = { sourceFile: tempFile, totalLines: declaredLines, failedChunkIds: failedChunkIds,
@@ -635,7 +742,12 @@ for (let round = 0; round <= maxRetries; round++) {
       "当前笔记：", verified
     ].join("\n");
     let repaired;
-    try { repaired = await agent(fixPrompt, { label: "修正笔记", phase: "质量校验" }); }
+    try {
+      // Repair may ask for original source too; reserve its planned weight.
+      const repairSourceTokens = budgetReport ? chunkPlan.reduce(function (sum, c) { return sum + c.estimatedTokens; }, 0) : 0;
+      if (!fitsBudget(fixPrompt, repairSourceTokens)) { issues.push("修正超过上下文预算，已保留上一份有效笔记"); break; }
+      repaired = await agent(fixPrompt, { label: "修正笔记", phase: "质量校验" });
+    }
     catch (error) {
       if (fatalWorkflowError(error)) throw error;
       issues.push("修正调用失败，已保留上一份有效笔记"); break;

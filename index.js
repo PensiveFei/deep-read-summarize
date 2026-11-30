@@ -24,6 +24,7 @@ const { DEFAULT_OPTIONS, normalizeWorkflowOptions } = require('./lib/options');
 const readCache = require('./lib/read-cache');
 const sourceProof = require('./lib/source-proof');
 const quality = require('./lib/quality');
+const contextBudget = require('./lib/context-budget');
 
 module.exports.name = 'deep-read-summarize';
 module.exports.inject = ['skills'];
@@ -97,7 +98,7 @@ function optionalService(ctx, name) {
   return ctx[name];
 }
 
-function readingTool(engine, defaults, registry) {
+function readingTool(engine, defaults, registry, getLlm) {
   return {
     name: 'deep_read_summarize',
     description: '深度精读书籍、论文、视频、博客文章、代码仓库或网页，返回完整 Markdown 笔记、建议保存路径及原文质量核验结果。拿到结果后必须检查同名文件并保存 note；质量未通过或有内容缺口时必须报告。',
@@ -144,11 +145,13 @@ function readingTool(engine, defaults, registry) {
         } finally { await run.dispose(); }
       }
       const started = Date.now();
+      const budget = await contextBudget.resolveBudget(options.contextBudget, exec.agent,
+        typeof getLlm === 'function' ? getLlm() : null, exec.signal);
       // Acquire first, then snapshot the actual file in the host. The second
       // workflow sees the same acquisition but cannot forge the host snapshot.
       async function runChecked(useCache, canRetry, useResume) {
         const localBefore = sourceProof.readLocalInput(args.input.trim());
-        const prepared = await runWorkflow(Object.assign({}, startArgs, { __cachePrepare: true }));
+        let prepared = await runWorkflow(Object.assign({}, startArgs, { __cachePrepare: true }));
         if (!prepared.__cachePrepared) {
           if (prepared.ok === true) {
             prepared.qualityPassed = false;
@@ -164,11 +167,43 @@ function readingTool(engine, defaults, registry) {
         }
         if (!Array.isArray(prepared.chunkPrompts) || !Array.isArray(prepared.chunkPlan) || prepared.chunkPrompts.length !== prepared.chunkPlan.length || prepared.chunkPrompts.length > 12 || typeof prepared.tempFile !== 'string' || typeof prepared.tempDir !== 'string' || typeof prepared.selectedType !== 'string' || !prepared.fetched || typeof prepared.fetched !== 'object') throw new Error('deep_read_summarize returned invalid source preparation');
         const before = sourceProof.readRunSource(options.tempDir, prepared.tempDir, prepared.tempFile);
+        let hostPlan = null;
+        let budgetReport = budget.profile ? Object.assign({}, budget.profile) : budget;
+        if (budget.profile) {
+          const failBudget = (reason, details) => ({
+            ok: false, stage: 'context_budget', fatal: false, message: '上下文预算不足或原文无法安全分块；未启动精读代理。',
+            coverageComplete: false, contextBudget: Object.assign({}, budgetReport, { reason, ...details }),
+            timings: Object.assign({}, prepared.timings, { total: Date.now() - started }), readTimings: []
+          });
+          if (!before) return failBudget('source_unavailable');
+          if (prepared.fetched.totalLines !== before.lines.length) return failBudget('source_line_mismatch');
+          let plan;
+          try {
+            plan = contextBudget.planChunks(before.lines, budget.profile, budget.count, options.maxChunks, prepared.chunkPlan.length);
+          } catch (_) {
+            budgetReport = Object.assign({}, budget.profile, { mode: 'estimated-tokens', backend: 'utf8-bytes', reason: 'tokenizer_count_failed' });
+            plan = contextBudget.planChunks(before.lines, budgetReport, contextBudget.estimateTokens, options.maxChunks, prepared.chunkPlan.length);
+          }
+          if (!plan.ok) return failBudget(plan.reason, plan);
+          hostPlan = { profile: budgetReport, chunks: plan.chunks, totalTokens: plan.totalTokens };
+          // The first pass acquired the source. Rebuild deterministic prompts
+          // with the host's verified line ranges, without another fetch agent.
+          const initialTimings = prepared.timings;
+          prepared = await runWorkflow(Object.assign({}, startArgs, { __cachePrepare: true,
+            __cacheResume: { tempDir: prepared.tempDir, selectedType: prepared.selectedType, fetched: prepared.fetched, hostPlan } }));
+          if (!prepared.__cachePrepared) return prepared;
+          if (!Array.isArray(prepared.chunkPlan) || !Array.isArray(prepared.chunkPrompts) ||
+              prepared.chunkPlan.length !== plan.chunks.length || prepared.chunkPrompts.length !== plan.chunks.length) throw new Error('invalid budgeted preparation');
+          if (initialTimings && prepared.timings) {
+            prepared.timings.fetch += initialTimings.fetch || 0;
+            prepared.timings.detect += initialTimings.detect || 0;
+          }
+        }
         const keys = prepared.chunkPrompts.map(function (prompt) { return (useCache || useResume) && before ? readCache.keyFor(before.digest, options.readCacheIdentity, prompt, prepared.tempFile) : null; });
         const cacheHits = keys.map(function (key) { return useCache && key ? readCache.read(options.tempDir, key) : null; });
         const checkpointHits = keys.map(function (key, i) { return useResume && key && !cacheHits[i] ? readCache.read(options.tempDir, key, true) : null; });
         const hits = keys.map(function (_, i) { return cacheHits[i] || checkpointHits[i]; });
-        const resume = { tempDir: prepared.tempDir, selectedType: prepared.selectedType, fetched: prepared.fetched, prompts: prepared.chunkPrompts, hits: hits };
+        const resume = { tempDir: prepared.tempDir, selectedType: prepared.selectedType, fetched: prepared.fetched, prompts: prepared.chunkPrompts, hits: hits, ...(hostPlan ? { hostPlan } : {}) };
         if (exec.signal && exec.signal.aborted) throw new Error('deep_read_summarize was cancelled before source verification');
         let checkpointTimings = null, checkpointElapsed = 0, checkpointsSaved = 0, unsavedChunkIds = [];
         if (useResume) {
@@ -205,6 +240,7 @@ function readingTool(engine, defaults, registry) {
           checkpointElapsed = Date.now() - readStart;
         }
         const result = await runWorkflow(Object.assign({}, startArgs, { __cacheResume: resume, __hostVerification: true }));
+        if (!hostPlan || !result.contextBudget) result.contextBudget = budgetReport;
         const after = sourceProof.readRunSource(options.tempDir, prepared.tempDir, prepared.tempFile);
         const stable = !!before && !!after && before.digest === after.digest;
         // Preserve the previous cache behavior: retry once without cached reads
@@ -269,6 +305,14 @@ function readingTool(engine, defaults, registry) {
         }
         delete result.__verificationCandidate;
         delete result.__cacheReads;
+        if (hostPlan && result.contextBudget) {
+          // The parent has independent conversation history, unavailable to
+          // this planner. Preserve the existing full-note return contract.
+          const report = result.contextBudget;
+          report.returnEstimatedTokens = contextBudget.estimateTokens(JSON.stringify(result));
+          report.parentHistoryUnknown = true;
+          report.returnMayExceedBudget = report.returnEstimatedTokens > report.inputBudget;
+        }
         if (result.timings && prepared.timings) {
           result.timings.detect += prepared.timings.detect || 0;
           result.timings.fetch += prepared.timings.fetch || 0;
@@ -312,7 +356,9 @@ function applyWithServiceLifecycle(ctx, config, registry) {
   const child = ctx.inject(['tools', 'workflowEngine'], (ready) => {
     const tools = optionalService(ready, 'tools');
     const engine = optionalService(ready, 'workflowEngine');
-    const releaseTool = tools.register(readingTool(engine, normalizeOptions(config), registry));
+    const releaseTool = tools.register(readingTool(engine, normalizeOptions(config), registry, () => {
+      try { return optionalService(ready, 'llm'); } catch (_) { return null; }
+    }));
     try { replaceSkill('deep_read_summarize'); }
     catch (error) {
       if (typeof releaseTool === 'function') releaseTool();
@@ -346,7 +392,9 @@ const apply = (ctx, config = {}) => {
   const tools = optionalService(ctx, 'tools');
   const engine = optionalService(ctx, 'workflowEngine');
   const canRunDirectly = tools && typeof tools.register === 'function' && engine && typeof engine.start === 'function';
-  const unregisterTool = canRunDirectly ? tools.register(readingTool(engine, normalizeOptions(config), registry)) : undefined;
+  const unregisterTool = canRunDirectly ? tools.register(readingTool(engine, normalizeOptions(config), registry, () => {
+    try { return optionalService(ctx, 'llm'); } catch (_) { return null; }
+  })) : undefined;
   let unregisterSkill;
   try { unregisterSkill = ctx.skills.register(skillDefinition(config, {
     registry: registry, toolName: canRunDirectly ? 'deep_read_summarize' : undefined

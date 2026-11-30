@@ -23,7 +23,7 @@ whenToUse: 用户提供一本书、论文（arXiv/PDF）、视频链接（YouTub
 ## 输入
 
 用户提供：内容链接、本地文件或本地 Git 仓库目录。博客请给出单篇文章；仓库按同一次提交选读代表文件，注明仓库相对路径与原始行号。
-可选参数：`type`（auto/book/paper/video/blog/repo/web）、`options`（lengthMode / minWords / fastMode / maxChunks / readConcurrency / readRetries / resumeReads / parallelQuality / readCache / readCacheIdentity / maxRetries / requireCitations / includeTimestamps / transcribe / whisperModel / language / device / cpuThreads / transcriptCache / outputDir / tempDir / frontmatter）。
+可选参数：`type`（auto/book/paper/video/blog/repo/web）、`options`（lengthMode / minWords / fastMode / maxChunks / contextBudget / readConcurrency / readRetries / resumeReads / parallelQuality / readCache / readCacheIdentity / maxRetries / requireCitations / includeTimestamps / transcribe / whisperModel / language / device / cpuThreads / transcriptCache / outputDir / tempDir / frontmatter）。
 
 优先调用插件提供的 `deep_read_summarize` 工具，参数为 `{ input, type, options }`。如果当前宿主没有这个工具，按技能末尾提供的 meta / script / args 调用 `workflow` 工具；裸 workflow 无法在宿主侧读取文件做程序化引文核验，须如实报告未核验。
 
@@ -42,8 +42,9 @@ whenToUse: 用户提供一本书、论文（arXiv/PDF）、视频链接（YouTub
 2. **幂等检查（由你执行，脚本不做）**：脚本在沙箱内没有文件系统，写不了指纹记录。落盘前先看目标 `filePath` 是否已有同名笔记——已存在就问用户是覆盖还是跳过，别默默重跑一遍烧 token。（要在程序里做去重，可用插件导出的 `lib/cache.js`：fingerprint / hasProcessed / markProcessed。）
 3. **解析器选择**：按类型从 parsers 注册表选解析器（book/paper/video/blog/repo/web）。`auto` 对明确视频链接、arXiv 论文链接、电子书扩展名、GitHub 仓库及目录链接和常见博客单篇链接直接分流；同站的图文/频道/帮助页、PDF/未知网页/文本等模糊输入先轻量识别，不能固定当作网页。识别失败返回 `stage: "detect"`，再请用户显式指定类型
 4. **波次1 获取+分块**：解析器获取全文 → 写入本次独立的临时子目录 → 生成分块计划（JSON Schema 校验）。`tempDir` 是根目录，不要复用其他 `run-*` 任务的 input/audio/transcript；规范化全部区间，优先用已保存文本的字符数均衡工作量（兼顾相近的段落边界）；统计缺失或无效时按行数均衡，始终保持从第 1 行到 totalLines 的完整覆盖，不得截断原文
+   插件入口默认 `contextBudget: 'auto'`：模型容量明确时宿主按 Token 预算重新分块和分页，优先章节/段落并保护代码与公式；未知容量保留原字符路径。不要臆造模型容量或 tokenizer；自定义子代理需要明确配置实际容量。若 `stage: context_budget`，说明 `contextBudget.reason`，请用户调整实际预算或块数/工具限制，禁止截断原文。裸 workflow 使用兼容路径。
 5. **波次2 并行精读**：每个分块一个子代理深度精读（Map），最多 `readConcurrency` 个槽位同时工作（默认 3，可按宿主能力调整），空闲即领取下一块，输出保持分块顺序
-6. **波次3 合并成稿**：整合为完整笔记（Reduce），内嵌质量自检
+6. **波次3 合并成稿**：整合为完整笔记（Reduce），内嵌质量自检。预算路径仅在直接汇总超预算时执行有上限的分层汇总；多块原文独立核验。`contextBudget` 返回值为规划估算，并非实际 API Token 用量；若有 warnings、returnMayExceedBudget 或降级原因，应诚实报告。
 7. **质量校验**：程序检查 frontmatter 模板、必要章节和篇幅；核验代理必须读取本次原文，逐块提供摘录、对第 4 节逐字引用提供原句与行号。插件工具入口随后在宿主侧核查已获取原文的行数和逐字引文；裸 workflow 没有这一步。`parallelQuality: true` 时多分块由独立代理并行核验，`readConcurrency` 同时限制并发。不得只看笔记或仅返回 pass。`maxRetries` 为 0–3，修订失败、空结果或结构退化时保留上一份有效成稿。缺总行数、精读失败或已知来源不完整时不做徒劳的全文修订
 8. **落盘（必须，别跳过）**：精读工具只返回 `note`（笔记正文）与 `filePath`（建议路径）——**脚本本身没有文件系统权限**。拿到结果后要用 `write` 工具把 `note` 原样写入 `filePath`（目录不存在就先创建）；不写就等于笔记丢了，用户只会看到一段返回文本
 9. **如实交代结果**：`ok: false` 要说明阶段与原因；`qualityPassed: false`、`qualityIssues` 非空或 `failedChunks > 0` 时必须说明。`sourceStatus: unknown` 表示来源完整性未确认，即使其他检查通过也不能宣称获得全文；`partial` 表示已知有缺口。`citationVerification.status` 为 `unverified` 或 `mismatch` 时必须说明并建议复核。若 `draftContext` 中有额外文字，说明它未经过原文核验

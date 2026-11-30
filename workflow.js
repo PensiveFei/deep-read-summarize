@@ -48,6 +48,7 @@ const schemas = require("./schemas");
 const { buildParserBundle } = require("./lib/parser-bundle");
 const { normalizeWorkflowOptions } = require("./lib/options");
 const quality = require("./lib/quality");
+const { estimateTokens } = require("./lib/context-budget");
 
 /**
  * 把注册表里的解析器（buildPrompt）连同其依赖的 buildFetchPrompt 内联进
@@ -84,6 +85,7 @@ function buildSelfContainedScript(parserRegistry = parsers.registry) {
   };
   return 'const __runtimePaths = ' + JSON.stringify(runtimePaths) + ';\n' +
     'const normalizeWorkflowOptions = ' + normalizeWorkflowOptions.toString() + ';\n' +
+    'const estimateTokens = ' + estimateTokens.toString() + ';\n' +
     'const __quality = { extractNote: ' + quality.extractNote.toString() +
     ', checkNoteStructure: ' + quality.checkNoteStructure.toString() +
     ', validateSourceCheck: ' + quality.validateSourceCheck.toString() +

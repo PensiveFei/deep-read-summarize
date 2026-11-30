@@ -29,6 +29,7 @@
     "benchmarks/quality",
     "docs/RELEASE.md",
     "docs/ASR_BENCHMARK.md",
+    "docs/CONTEXT_BUDGET.md",
     "cordis.patch.yml",
     "CHANGELOG.md",
     "README.md",
@@ -90,5 +91,13 @@
   },
   "dependencies": {
     "acorn": "8.19.0"
+  },
+  "peerDependencies": {
+    "@huggingface/tokenizers": "^0.1.0 || ^0.2.0",
+    "js-tiktoken": "^1.0.21"
+  },
+  "peerDependenciesMeta": {
+    "@huggingface/tokenizers": { "optional": true },
+    "js-tiktoken": { "optional": true }
   }
 }

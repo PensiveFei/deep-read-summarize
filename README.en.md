@@ -116,6 +116,7 @@ These checks have limits:
 | `minWords` | `2500` | Minimum length; the check counts Chinese characters and words in other text |
 | `fastMode` | `false` | Omit the critical analysis, personal applications, and further-reading sections |
 | `maxChunks` | `4` | Chunk-count limit, capped at 12; this is not the concurrency setting |
+| `contextBudget` | `auto` | Model-aware token budgeting when capacity is available; explicit budget or off |
 | `readConcurrency` | `3` | Maximum concurrent chunk reads; higher concurrency is not always faster |
 | `maxRetries` | `0` | Repair attempts after a failed quality check; by default, a successfully drafted note receives one review and no repair |
 | `outputDir` | `./output` | Suggested note directory; the main agent performs the write |
@@ -125,7 +126,7 @@ These checks have limits:
 | `whisperModel` / `language` | `small` / `zh` | Choose a transcription model and language; set `en` for English when appropriate |
 | `device` / `cpuThreads` | `cpu` / `0` | Select the transcription device and CPU thread policy |
 | `transcriptCache` | `true` | Reuse validated transcripts when the audio and configuration match |
-| `parallelQuality` | `false` | Opt in to parallel source review; the original review path remains the default |
+| `parallelQuality` | `false` | Opt in to parallel source review; budget mode automatically audits multiple chunks independently |
 | `readCache` | `false` | Optional cross-run chunk cache; supported by the plugin tool only |
 
 For a direct call, use `options: { "lengthMode": "concise" }`. Explicit `minWords` and `fastMode` values in that call override the preset; for example, `"fastMode": false` retains all sections. Concise mode aims near the minimum but does not impose a maximum length.
@@ -133,6 +134,12 @@ For a direct call, use `options: { "lengthMode": "concise" }`. Explicit `minWord
 To enable `readCache`, also set `readCacheIdentity` to include the provider, pinned model version, and output-affecting settings; change it whenever those change. The caller supplies this identity, and the host cannot verify it automatically. Cache entries are local plaintext and may contain source excerpts; cache hits still receive independent source review.
 
 Other options include `frontmatter` (`obsidian`, `generic`, or `minimal`) and `tempDir`. See the [advanced reference](https://github.com/PensiveFei/deep-read-summarize/blob/main/docs/README-reference.en.md) for detailed options, supported formats, and transcription and cache behavior.
+
+### Token- and structure-aware chunking
+
+The plugin attempts to use the parent model capacity exposed by DSH, assuming its children inherit that model. If capacity is unavailable, it retains character balancing; without a matching tokenizer, it uses a conservative UTF-8 byte estimate. Optional local tokenizer backends require no automatic model downloads.
+
+For example, pass `options` with `{"contextBudget":{"contextWindow":65536,"outputReserve":8192,"targetTokens":12000},"maxChunks":8}` if those capacities match the deployed child model. Budget mode preserves source line numbers, plans paged reads, favors structural boundaries, and fails explicitly rather than discard lines when the budget and chunk ceiling conflict. See [context budget design](docs/CONTEXT_BUDGET.md).
 
 ## Time, cost, and privacy
 

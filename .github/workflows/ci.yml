@@ -52,6 +52,16 @@ jobs:
       - name: Validate
         run: npm run validate
 
+      # Optional peers stay out of the default install. Exercise the real
+      # adapters on local fixtures in one CI job; no model download/API call.
+      - name: Optional tokenizer adapter tests (Node 22)
+        if: matrix.node-version == 22
+        env:
+          DRS_REQUIRE_TOKENIZERS: '1'
+        run: |
+          npm install --no-save --package-lock=false --ignore-scripts js-tiktoken@1.0.21 @huggingface/tokenizers@0.2.0
+          node --test tests/context-budget.test.js
+
   # 转写引导脚本的平台分支只能在真实 runner 上验证：三个 OS 各跑一次 --self-check
   # （只解析路径，不安装、不下载、不联网）。真正的转写不在 CI 里跑——需要 uv 与
   # 484MB 模型，成本过高，由本机真机验证覆盖。

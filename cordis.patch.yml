@@ -23,6 +23,7 @@
 #     maxChunks: 4               # chunk cap; also caps sub-agent count (1-12, default: 4)
 #     readConcurrency: 3         # concurrent chunk reads and reviews (1-12, default: 3)
 #     parallelQuality: false      # opt in to parallel independent source review
+#     contextBudget: 'auto'       # auto | false | budget object (see docs/CONTEXT_BUDGET.md)
 #     readCache: false             # plugin tool only; cross-run cache is opt-in
 #     readCacheIdentity: ""         # required when enabled: provider, pinned model and settings
 #     transcribe: true           # video: auto-transcribe when no subtitles (default: true)
