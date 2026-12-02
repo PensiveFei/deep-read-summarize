@@ -6,6 +6,8 @@
 [![release](https://img.shields.io/github/v/release/PensiveFei/deep-read-summarize)](https://github.com/PensiveFei/deep-read-summarize/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/PensiveFei/deep-read-summarize/ci.yml)](https://github.com/PensiveFei/deep-read-summarize/actions/workflows/ci.yml)
 [![npm total downloads](https://badgen.net/npm/dt/deep-read-summarize)](https://www.npmjs.com/package/deep-read-summarize)
+[![npm version](https://img.shields.io/npm/v/deep-read-summarize)](https://www.npmjs.com/package/deep-read-summarize)
+[![Listed in awesome-dsh-plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com/p/PensiveFei/deep-read-summarize/)
 
 Turn a paper, book, video, blog post, code repository, or web page into a **Markdown reading note you can keep, edit, and check against the source**.
 
