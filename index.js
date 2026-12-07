@@ -151,7 +151,7 @@ function readingTool(engine, defaults, registry, getLlm) {
       // workflow sees the same acquisition but cannot forge the host snapshot.
       async function runChecked(useCache, canRetry, useResume) {
         const localBefore = sourceProof.readLocalInput(args.input.trim());
-        let prepared = await runWorkflow(Object.assign({}, startArgs, { __cachePrepare: true }));
+        let prepared = await runWorkflow(Object.assign({}, startArgs, { __cachePrepare: true, __planFromSnapshot: !!budget.profile }));
         if (!prepared.__cachePrepared) {
           if (prepared.ok === true) {
             prepared.qualityPassed = false;
@@ -176,7 +176,6 @@ function readingTool(engine, defaults, registry, getLlm) {
             timings: Object.assign({}, prepared.timings, { total: Date.now() - started }), readTimings: []
           });
           if (!before) return failBudget('source_unavailable');
-          if (prepared.fetched.totalLines !== before.lines.length) return failBudget('source_line_mismatch');
           let plan;
           try {
             plan = contextBudget.planChunks(before.lines, budget.profile, budget.count, options.maxChunks, prepared.chunkPlan.length);
@@ -185,7 +184,7 @@ function readingTool(engine, defaults, registry, getLlm) {
             plan = contextBudget.planChunks(before.lines, budgetReport, contextBudget.estimateTokens, options.maxChunks, prepared.chunkPlan.length);
           }
           if (!plan.ok) return failBudget(plan.reason, plan);
-          hostPlan = { profile: budgetReport, chunks: plan.chunks, totalTokens: plan.totalTokens };
+          hostPlan = { sourceLines: before.lines.length, profile: budgetReport, chunks: plan.chunks, totalTokens: plan.totalTokens };
           // The first pass acquired the source. Rebuild deterministic prompts
           // with the host's verified line ranges, without another fetch agent.
           const initialTimings = prepared.timings;

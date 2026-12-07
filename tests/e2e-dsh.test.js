@@ -102,3 +102,18 @@ test('the work tree is created outside the repository', () => {
   assert.ok(!paths.work.startsWith(process.cwd()), paths.work);
   assert.ok(paths.home.endsWith('dsh-home'));
 });
+
+test('DSH local and global npm Windows shims resolve to the Node entry', t => {
+  const { dshInvocation } = require('../scripts/e2e-dsh');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'drs-shim-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const modules = path.join(root, 'node_modules');
+  const entry = path.join(modules, '@deepseek-ai', 'dsh', 'lib', 'bin.js');
+  const globalShim = path.join(root, 'dsh.cmd');
+  assert.equal(dshInvocation(globalShim), null);
+  fs.mkdirSync(path.dirname(entry), { recursive: true });
+  fs.writeFileSync(entry, '');
+  for (const shim of [globalShim, path.join(modules, '.bin', 'dsh.cmd')]) {
+    assert.deepEqual(dshInvocation(shim), { command: process.execPath, prefix: [entry] });
+  }
+});

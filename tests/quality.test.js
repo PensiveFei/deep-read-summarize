@@ -255,3 +255,15 @@ test('O01 checker failure and failed Map chunks preserve note and expose evidenc
   assert.ok(draftPrompt.includes('块 1（原文行 1-2）'));
   assert.ok(draftPrompt.includes('块 2（原文行 3-4）'));
 });
+
+test('decimal subsections and HTML examples preserve visible sections and quotations', () => {
+  const options = { minWords: 1, fastMode: true, expectedFrontmatter: fm };
+  for (const example of ['<!--', '<script>', '<style>', '<noscript>']) {
+    const sample = note().replace('## 3.', '## 2.1 Details\n```html\n' + example + '\n```\n## 3.') +
+      '\n## 4.1 More\n“第二句”\n<!--\n```\n-->\n';
+    const result = quality.checkNoteStructure(sample, options);
+    assert.equal(result.formatComplete, true);
+    assert.deepEqual(result.quotes, ['原文引句', '第二句']);
+    assert.equal(quality.checkNoteStructure(sample.replace('## 2. 结构拆解', ''), options).formatComplete, false);
+  }
+});

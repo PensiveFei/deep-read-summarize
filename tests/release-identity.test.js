@@ -21,7 +21,19 @@ function bashStep(name) {
 }
 const preCheckout = bashStep('Validate tag reference before checkout');
 const postCheckout = bashStep('Guard package.json version against the ref');
-const bash = process.env.DEEP_READ_TEST_BASH || (process.platform === 'win32' ? 'C:\\Program Files\\Git\\bin\\bash.exe' : 'bash');
+function findBash() {
+  const candidates = ['bash'];
+  if (process.platform === 'win32') {
+    const git = spawnSync('where.exe', ['git.exe'], { encoding: 'utf8' });
+    for (const exe of (git.stdout || '').trim().split(/\r?\n/).filter(Boolean)) {
+      candidates.unshift(path.resolve(path.dirname(exe), '..', 'bin', 'bash.exe'));
+    }
+  }
+  return (process.env.DEEP_READ_TEST_BASH ? [process.env.DEEP_READ_TEST_BASH] : candidates)
+    .find(command => spawnSync(command, ['-c', 'test -n "$BASH_VERSION"'], { timeout: 5000 }).status === 0);
+}
+const bash = findBash();
+const bashOptions = { skip: !bash && !process.env.CI && !process.env.DEEP_READ_TEST_BASH && 'Bash unavailable locally' };
 const sha = 'a'.repeat(40);
 const workflowSha = 'b'.repeat(40);
 function identity(dryRun = false) {
@@ -62,7 +74,8 @@ test('B10 requires a complete tag ref, including when dispatch input is empty', 
   assert.throws(() => release.resolvePublishRef('', 'refs/heads/v0.3.19', 'branch'), /tag event/);
 });
 
-test('B10 actual pre-checkout Bash rejects branch-shaped and malformed refs before git is invoked', () => {
+test('B10 actual pre-checkout Bash rejects branch-shaped and malformed refs before git is invoked', bashOptions, () => {
+  assert.ok(bash, 'Bash is required');
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'drs-ref-reject-'));
   try {
     const sentinel = path.join(temp, 'git-called');
@@ -79,7 +92,8 @@ test('B10 actual pre-checkout Bash rejects branch-shaped and malformed refs befo
   } finally { fs.rmSync(temp, { recursive: true, force: true }); }
 });
 
-test('B10 actual Bash validates local tag object, checkout commit, and package version', () => {
+test('B10 actual Bash validates local tag object, checkout commit, and package version', bashOptions, () => {
+  assert.ok(bash, 'Bash is required');
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'drs-ref-valid-'));
   const remote = path.join(temp, 'owner', 'repo.git');
   const checkout = path.join(temp, 'checkout');

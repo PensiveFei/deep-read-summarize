@@ -199,17 +199,19 @@ const rawPlan = (fetched && fetched.chunkPlan) || [];
 if (rawPlan.length === 0) { timings.fetch = Date.now() - fetchStartedAt; return timedResult({ ok: false, stage: "fetch", fatal: false, message: "分块计划为空" }); }
 const lineCount = Number(fetched.totalLines);
 const declaredLines = Number.isFinite(lineCount) && lineCount > 0 ? Math.floor(lineCount) : 0;
+// A budgeted acquisition is provisional until the host reads the actual file.
+const planLines = hostPlan ? hostPlan.sourceLines : args.__planFromSnapshot ? 0 : declaredLines;
 const validPlan = [];
 for (let i = 0; i < rawPlan.length; i++) {
   const c = rawPlan[i] || {};
   const s = Math.floor(Number(c.startLine));
   const e = Math.floor(Number(c.endLine));
   if (!Number.isFinite(s) || !Number.isFinite(e) || s < 1 || e < s) continue;
-  if (declaredLines > 0 && s > declaredLines) continue;
+  if (planLines > 0 && s > planLines) continue;
   validPlan.push({
     topic: String(c.topic || ("块 " + (i + 1))),
     startLine: s,
-    endLine: declaredLines > 0 ? Math.min(e, declaredLines) : e
+    endLine: planLines > 0 ? Math.min(e, planLines) : e
   });
 }
 if (validPlan.length === 0) { timings.fetch = Date.now() - fetchStartedAt; return timedResult({ ok: false, stage: "fetch", fatal: false, message: "分块计划无效：行号区间缺失或非法" }); }
@@ -225,8 +227,8 @@ for (let i = 0; i < validPlan.length; i++) {
   if (c.endLine >= startLine) coveredPlan.push({ topic: c.topic, startLine: startLine, endLine: c.endLine });
   nextLine = Math.max(nextLine, c.endLine + 1);
 }
-if (declaredLines > 0 && nextLine <= declaredLines) {
-  coveredPlan.push({ topic: "补充尾部内容", startLine: nextLine, endLine: declaredLines });
+if (planLines > 0 && nextLine <= planLines) {
+  coveredPlan.push({ topic: "补充尾部内容", startLine: nextLine, endLine: planLines });
 }
 const chunkPlan = [];
 const knownLines = coveredPlan[coveredPlan.length - 1].endLine;
@@ -270,7 +272,7 @@ if (hostPlan) {
   let next = 1;
   const valid = Array.isArray(planned) && planned.length > 0 && planned.length <= maxChunks &&
     planned.every(function (c) {
-      if (!c || c.startLine !== next || !Number.isInteger(c.endLine) || c.endLine < next || c.endLine > declaredLines ||
+      if (!c || c.startLine !== next || !Number.isInteger(c.endLine) || c.endLine < next || c.endLine > hostPlan.sourceLines ||
           !Number.isInteger(c.estimatedTokens) || c.estimatedTokens < 1 || c.estimatedTokens > budgetReport.sourceBudget ||
           !Array.isArray(c.readWindows) || !c.readWindows.length) return false;
       let pageNext = c.startLine;
@@ -282,7 +284,7 @@ if (hostPlan) {
       next = c.endLine + 1;
       return pagesValid && pageNext === next;
     });
-  if (!valid || next !== declaredLines + 1) return timedResult({ ok: false, stage: "context_budget", message: "宿主 Token 分块计划无效" });
+  if (!valid || next !== hostPlan.sourceLines + 1) return timedResult({ ok: false, stage: "context_budget", message: "宿主 Token 分块计划无效" });
   chunkPlan.length = 0;
   planned.forEach(function (c, i) {
     const parts = coveredPlan.filter(function (part) { return part.startLine <= c.endLine && part.endLine >= c.startLine; });
@@ -293,7 +295,7 @@ if (hostPlan) {
   });
   log("上下文预算分块：" + budgetReport.mode + "，" + chunkPlan.length + " 块");
 }
-const coverageComplete = declaredLines > 0;
+const coverageComplete = hostPlan ? fetched.totalLines === hostPlan.sourceLines : declaredLines > 0;
 if (!coverageComplete) log("警告：获取结果缺少有效 totalLines，只能确认已知行号范围的覆盖");
 log("分块计划：" + rawPlan.length + " -> " + chunkPlan.length + " 块（上限 " + maxChunks + "，保留全部已知内容）");
 

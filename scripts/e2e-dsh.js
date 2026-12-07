@@ -81,11 +81,13 @@ function run(command, args, options) {
  * 转发又要自己拼接与转义（Node 会为 shell:true 发 DEP0190）。直接跑入口 js 最干净，
  * 而且和 shell 无关，三平台同一套代码。找不到时退回可执行文件本身（Linux 上就是它）。
  */
-function dshInvocation() {
-  const cmd = resolveCommand('dsh');
+function dshInvocation(cmd = resolveCommand('dsh')) {
   if (!cmd) return null;
-  const entry = path.join(path.dirname(cmd), '..', '@deepseek-ai', 'dsh', 'lib', 'bin.js');
+  const dir = path.dirname(cmd);
+  const root = path.basename(dir) === '.bin' ? path.dirname(dir) : path.join(dir, 'node_modules');
+  const entry = path.join(root, '@deepseek-ai', 'dsh', 'lib', 'bin.js');
   if (fs.existsSync(entry)) return { command: process.execPath, prefix: [entry] };
+  if (/\.cmd$/i.test(cmd)) return null;
   return { command: cmd, prefix: [] };
 }
 

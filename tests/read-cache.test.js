@@ -117,3 +117,14 @@ test('plugin abort after acquisition never starts resume or writes cache', async
   assert.equal(disposals, 1);
   assert.equal(fs.existsSync(path.join(root, '.read-cache-v1')), false);
 });
+
+test('cache and checkpoints round-trip maximum-size JSON-escaped notes', t => {
+  const root = rootFixture(t);
+  const key = 'a'.repeat(64);
+  const note = '\u0001'.repeat(1024 * 1024);
+  for (const checkpoint of [false, true]) {
+    assert.equal(cache.write(root, key, note, checkpoint), true);
+    assert.equal(cache.read(root, key, checkpoint) === note, true);
+    assert.equal(cache.write(root, key, note + 'x', checkpoint), false);
+  }
+});

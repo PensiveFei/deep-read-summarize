@@ -191,3 +191,15 @@ test('B05 registry validates parser shape and retains the source for aliases', f
   assert.throws(function () { registry.register({ name: 'bad', buildPrompt: 'not a function' }); }, /buildPrompt/);
   assert.throws(function () { registry.register({ name: 'bad', types: 'bad', buildPrompt() {} }); }, /types/);
 });
+
+test('workflow embeds parser source with literal dollar replacement patterns', async t => {
+  const literal = "$$100 $& $` $'";
+  const root = fixtures(t, { 'parser.js': 'module.exports = { buildPrompt() { return ' + JSON.stringify(literal) + '; } };' });
+  const script = require('../workflow').buildSelfContainedScript(fileRegistry(root));
+  let seen;
+  await vm.runInNewContext('(async () => {' + script + '})()', {
+    args: { input: 'fixture', type: 'podcast' }, phase() {}, log() {},
+    agent(prompt) { seen = prompt; return { saved: false }; }
+  });
+  assert.equal(seen, literal);
+});

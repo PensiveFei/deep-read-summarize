@@ -165,7 +165,7 @@ test('hard context and chunk ceilings never silently drop source lines', async (
 
 // Full tool entry: real workflow VM, real host source snapshot, deterministic
 // agent stand-ins. No external model, network, or paid requests.
-function fixture(t, lines, mapLength = 10) {
+function fixture(t, lines, mapLength = 10, fetchFields = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'drs-budget-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   let tool;
@@ -180,7 +180,7 @@ function fixture(t, lines, mapLength = 10) {
           const file = prompt.match(/目标文件：(.+?)（先创建目录/)[1];
           fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, lines.join('\n'));
           return { saved: true, totalLines: lines.length, metadata: { title: 'Budget fixture' },
-            chunkPlan: [{ id: 1, topic: 'Complete', startLine: 1, endLine: lines.length }] };
+            chunkPlan: [{ id: 1, topic: 'Complete', startLine: 1, endLine: lines.length }], ...fetchFields };
         }
         if (options.label === '精读块') return 'a'.repeat(mapLength);
         if (options.label === '分层汇总') return 'Condensed result with source locations.';
@@ -260,4 +260,19 @@ test('unknown model capacity preserves the legacy character path', async t => {
   assert.equal(result.contextBudget.reason, 'model_capacity_unavailable');
   assert.equal(f.plans.length, 1);
   assert.equal(f.calls.filter(c => c.label === '精读块').length, 1);
+});
+
+test('budgeted reads cover the snapshot even when the fetch count is missing or wrong', async t => {
+  const lines = ['source', 'second', 'last'];
+  for (const totalLines of [undefined, 1, 9]) {
+    const f = fixture(t, lines, 10, { totalLines, chunkPlan: [{ id: 1, topic: 'tail', startLine: 2, endLine: 3 }] });
+    const result = await f.run();
+    assert.equal(result.ok, true);
+    assert.equal(result.coverageComplete, false);
+    assert.equal(result.qualityPassed, false);
+    const plan = f.plans[1];
+    assert.equal(plan[0].startLine, 1);
+    assert.equal(plan[plan.length - 1].endLine, lines.length);
+    assert.ok(f.calls.some(call => call.label === '精读块'));
+  }
 });

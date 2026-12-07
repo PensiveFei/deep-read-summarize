@@ -90,7 +90,7 @@ function buildSelfContainedScript(parserRegistry = parsers.registry) {
     ', checkNoteStructure: ' + quality.checkNoteStructure.toString() +
     ', validateSourceCheck: ' + quality.validateSourceCheck.toString() +
     ', decorateNote: ' + quality.decorateNote.toString() + ' };\n' +
-    RAW_SCRIPT.replace(marker, impl + "\nconst parsers = args._parsers || __parsers;");
+    RAW_SCRIPT.replace(marker, () => impl + "\nconst parsers = args._parsers || __parsers;");
 }
 
 module.exports = { meta, get script() { return buildSelfContainedScript(); }, parsers, buildSelfContainedScript };
