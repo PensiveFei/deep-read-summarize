@@ -267,3 +267,11 @@ test('decimal subsections and HTML examples preserve visible sections and quotat
     assert.equal(quality.checkNoteStructure(sample.replace('## 2. 结构拆解', ''), options).formatComplete, false);
   }
 });
+
+test('matched inline code delimiters protect HTML examples while real comments still hide prose', () => {
+  const checked = quality.checkNoteStructure(note('Use `<!--` or ``<script> with ` inside``. <!--hidden--> Visible.'), { minWords: 1, fastMode: true });
+  assert.equal(checked.formatComplete, true);
+  assert.deepEqual(checked.quotes, ['原文引句']);
+  assert.match(checked.visibleText, /Visible/);
+  assert.doesNotMatch(checked.visibleText, /hidden/);
+});

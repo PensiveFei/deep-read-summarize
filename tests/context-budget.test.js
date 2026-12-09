@@ -276,3 +276,15 @@ test('budgeted reads cover the snapshot even when the fetch count is missing or 
     assert.ok(f.calls.some(call => call.label === '精读块'));
   }
 });
+
+test('host snapshot supplies the Map ranges even without usable suggested ranges', async t => {
+  for (const chunkPlan of [[], [{ topic: 'tail', startLine: 4, endLine: 9 }]]) {
+    const f = fixture(t, ['source', 'second', 'last'], 10, { totalLines: 9, chunkPlan });
+    const r = await f.run();
+    assert.equal(r.ok, true);
+    assert.equal(r.coverageComplete, false);
+    assert.equal(f.plans[1][0].startLine, 1);
+    assert.equal(f.plans[1].at(-1).endLine, 3);
+    assert.ok(f.calls.some(call => call.label === '精读块'));
+  }
+});

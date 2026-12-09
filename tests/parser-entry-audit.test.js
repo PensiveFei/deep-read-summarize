@@ -266,3 +266,10 @@ test('every built-in parser ships a fetch example that is real JSON inside the s
     assert.ok(prompt.includes('结构化输出'), type + ': the prompt must name the structured-output channel');
   }
 });
+
+test('explicit mixed-case parser names retain their registered spelling', async t => {
+  const root = fixture(t, "module.exports = { name: 'TechBlog', buildPrompt(input) { return 'custom ' + input; } };");
+  const registry = new parsers.ParserRegistry({ customParsersDir: root });
+  const run = await fetchCall(plugin.workflow.buildSelfContainedScript(registry), { input: 'x', type: 'TechBlog' });
+  assert.equal(run.calls[0].prompt, 'custom x');
+});

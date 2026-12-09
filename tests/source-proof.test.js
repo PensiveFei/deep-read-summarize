@@ -157,3 +157,24 @@ test('verification handles multiple citations and refuses fabricated excerpts an
   assert.equal(proof.verifyCitations(snapshot, candidate).status, 'mismatch');
   assert.equal(proof.verifyCitations(null, candidate).status, 'unverified');
 });
+
+test('visible text line locators must contain the quote, including repeated quotes and attribution lines', async t => {
+  for (const citationMarkdown of [
+    '“原文引句”（第 1 行）', '> 原文引句 (line 1)', '> 原文引句\n> ——作者，原文第 1 行',
+    '“原文引句”（第 2 行）\n“原文引句”（第 3 行）'
+  ]) {
+    const r = await fixture(t, { citationMarkdown, startLine: 1, endLine: 3 }).run();
+    assert.equal(r.qualityPassed, false, citationMarkdown);
+    assert.equal(r.citationVerification.status, 'mismatch');
+  }
+  for (const citationMarkdown of ['“原文引句” (lines 1–2)', '“原文引句”（第 8 页）']) {
+    assert.equal((await fixture(t, { citationMarkdown }).run()).qualityPassed, true);
+  }
+});
+
+test('fractional line counts cannot certify coverage on the character path', async t => {
+  const r = await fixture(t, { totalLines: 3.7 }).run();
+  assert.equal(r.ok, true);
+  assert.equal(r.coverageComplete, false);
+  assert.equal(r.qualityPassed, false);
+});

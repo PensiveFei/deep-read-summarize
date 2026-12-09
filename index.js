@@ -277,7 +277,9 @@ function readingTool(engine, defaults, registry, getLlm) {
           const citationsVerified = citationVerification.status === 'verified' || citationVerification.status === 'not_applicable';
           if (!citationsVerified) {
             checks.citationsReal = false;
-            issues.push(citationVerification.status === 'mismatch' ? '引文或原文摘录未出现在标注的原文行范围内' : '程序未能读取或完整核验原文引用，请人工复核');
+            issues.push(citationVerification.reason === 'note_line_mismatch'
+              ? '引文未出现在标注的原文行范围内，请核对笔记位置及核验证据'
+              : citationVerification.status === 'mismatch' ? '引文或原文摘录未出现在标注的原文行范围内' : '程序未能读取或完整核验原文引用，请人工复核');
           }
           const passed = candidate.passed === true && lineCountMatches && citationsVerified;
           result.sourceStatus = sourceStatus;
