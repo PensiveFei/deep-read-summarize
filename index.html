@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#071426">
+  <meta name="description" content="DeepRead 是面向 DeepSeek Harness 的开源精读插件。把论文、书籍、视频、网页和代码仓库整理成可编辑、可回查来源的 Markdown 笔记。">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="DeepRead · 开源精读与研究">
+  <meta property="og:description" content="六类资料，一套精读流程。查看阅读笔记、公开评测和贡献者计划。">
+  <meta property="og:image" content="https://pensivefei.github.io/deep-read-summarize/assets/deepread-hero.webp">
+  <title>DeepRead · 开源精读与研究</title>
+  <link rel="stylesheet" href="assets/styles.css">
+  <script src="assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">跳到主要内容</a>
+  <header class="site-header">
+    <div class="shell header-inner">
+      <a class="brand" href="#top" aria-label="DeepRead 首页">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>DeepRead
+      </a>
+      <nav aria-label="页面导航">
+        <a href="#features">产品功能</a>
+        <a href="#examples">阅读样例</a>
+        <a href="#roadmap">开发方向</a>
+      </nav>
+      <a class="button button-small button-outline" href="#join">参与共建</a>
+    </div>
+  </header>
+  <main id="main-content">
+    <section class="hero shell" id="top" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <a class="release-link" href="https://github.com/PensiveFei/deep-read-summarize/releases/tag/v0.8.1">开源精读插件 <span aria-hidden="true">/</span> v0.8.1</a>
+        <h1 id="hero-title">把长内容读深，<br><em>让笔记有据可查</em></h1>
+        <p>DeepRead 在 DeepSeek Harness 中精读论文、书籍、视频、网页和代码仓库，生成可编辑的 Markdown 笔记，并保留关键引用与来源信息。</p>
+        <div class="actions">
+          <a class="button button-primary" href="#examples">看阅读样例</a>
+          <a class="button button-outline" href="#install">安装插件</a>
+        </div>
+      </div>
+      <a class="hero-art art-link" href="assets/deepread-hero.webp" data-art aria-label="查看 DeepRead 宣传主视觉全图">
+        <img src="assets/deepread-hero.webp" srcset="assets/deepread-hero-small.webp 960w, assets/deepread-hero.webp 2400w" sizes="(max-width: 820px) 92vw, 620px" alt="DEEPREAD 宣传主视觉，深蓝背景中由光线连接的资料与研究节点" width="2400" height="1350" fetchpriority="high">
+      </a>
+    </section>
+
+    <section class="shell evidence" aria-label="项目成果">
+      <div class="evidence-grid">
+        <article>
+          <div class="metric">20,283</div>
+          <h2>npm 累计包下载</h2>
+          <a href="https://api.npmjs.org/downloads/point/2026-08-21:2026-12-09/deep-read-summarize">2026.08.21–12.09 · npm 统计</a>
+        </article>
+        <article>
+          <div class="metric">头部之一</div>
+          <h2>DSH 生态开源精读插件</h2>
+          <a href="https://github.com/dshworks/awesome-dsh-plugins/blob/1866e7c1660a8602cf4320dda9467890b2bb4f50/README.md#knowledge--research">dshworks 社区目录 · 1,513 项 · 2026.12.10</a>
+        </article>
+        <article>
+          <div class="metric">MIT</div>
+          <h2>开源许可与社区收录</h2>
+          <div class="metric-links">
+            <a href="https://github.com/PensiveFei/deep-read-summarize/blob/v0.8.1/LICENSE">开源许可</a>
+            <a href="https://awesome-dsh-plugin.com/zh/p/PensiveFei/deep-read-summarize/">Awesome DSH Plugin</a>
+          </div>
+        </article>
+      </div>
+      <p class="evidence-note">DeepRead 也入选了 DSH Market Pro 的知识与研究活跃度前 200，该榜单覆盖 2,358 个仓库。<a href="https://dsh-market-pro.com/catalog/knowledge-research/">查看活跃度榜单</a></p>
+    </section>
+
+    <section class="shell section capabilities" id="features" aria-labelledby="features-title">
+      <div class="section-heading">
+        <h2 id="features-title">六类资料，一套精读流程</h2>
+        <p>不同资料用不同方式提取正文，长内容按结构分块阅读，最后汇总为一份可以继续使用的笔记。</p>
+      </div>
+      <div class="format-explorer">
+        <div class="format-picker" data-format-picker hidden>
+          <div class="format-tabs" role="tablist" aria-label="选择资料类型">
+            <button type="button" id="tab-paper" role="tab" aria-selected="true" aria-controls="format-paper">论文</button>
+            <button type="button" id="tab-book" role="tab" aria-selected="false" aria-controls="format-book">书籍</button>
+            <button type="button" id="tab-video" role="tab" aria-selected="false" aria-controls="format-video">视频</button>
+            <button type="button" id="tab-blog" role="tab" aria-selected="false" aria-controls="format-blog">博客</button>
+            <button type="button" id="tab-web" role="tab" aria-selected="false" aria-controls="format-web">网页</button>
+            <button type="button" id="tab-code" role="tab" aria-selected="false" aria-controls="format-code">代码仓库</button>
+          </div>
+        </div>
+        <div class="format-panels">
+          <article id="format-paper" class="format-panel">
+            <div><span class="eyebrow">arXiv · PDF · HTML</span><h3>快速理清论文的问题、方法和局限</h3></div>
+            <p>整理研究问题、实验方法、主要结论及其适用条件。结合笔记中的引用回看原文，方便复核关键信息。</p>
+          </article>
+          <article id="format-book" class="format-panel">
+            <div><span class="eyebrow">PDF · EPUB · MOBI</span><h3>把章节串成有主题的读书笔记</h3></div>
+            <p>提取文本和章节，整理核心概念、关键引用和各章之间的联系，便于做读书摘录或回顾整本书。</p>
+          </article>
+          <article id="format-video" class="format-panel">
+            <div><span class="eyebrow">字幕 · 可选本地转写</span><h3>从视频讲解中抓住内容脉络</h3></div>
+            <p>优先读取可取得的字幕。字幕缺失时，在环境支持的情况下可尝试本地转写，再把拿到的文本整理成笔记。</p>
+          </article>
+          <article id="format-blog" class="format-panel">
+            <div><span class="eyebrow">文章链接 · Markdown · HTML</span><h3>拆解技术文章的观点和例证</h3></div>
+            <p>尽量保留文章标题层级、代码块和小节出处，整理作者主张、具体例子及适用条件。</p>
+          </article>
+          <article id="format-web" class="format-panel">
+            <div><span class="eyebrow">可访问的网页</span><h3>把值得细读的网页整理成研究材料</h3></div>
+            <p>提取可访问的正文，整理主要观点和概念，附上来源信息，便于加入既有的阅读资料库。</p>
+          </article>
+          <article id="format-code" class="format-panel">
+            <div><span class="eyebrow">远程仓库 · 本地 Git 目录</span><h3>从入口和测试读懂代码骨架</h3></div>
+            <p>在同一提交选读 README、入口、核心实现和相关测试，笔记保留文件路径与原始行号，方便回到代码。</p>
+          </article>
+        </div>
+      </div>
+      <div class="workflow">
+        <article><div class="workflow-mark" aria-hidden="true"></div><h3>按结构分块</h3><p>顺着标题或章节切分长内容。宿主提供模型上下文信息时，可按 token 预算规划分块。</p></article>
+        <article><div class="workflow-mark" aria-hidden="true"></div><h3>并行精读与汇总</h3><p>各分块分别提炼，再汇总观点、术语、关键引文和应用思考。可选择简洁或标准模式。</p></article>
+        <article><div class="workflow-mark" aria-hidden="true"></div><h3>存入自己的笔记库</h3><p>输出带 YAML 元数据的 Markdown，可继续编辑，适合导入 Obsidian、Logseq 或 Notion。</p></article>
+      </div>
+    </section>
+
+    <section class="section quality-band" id="reliability" aria-labelledby="quality-title">
+      <div class="shell quality-layout">
+        <div class="quality-lead">
+          <div class="eyebrow">可靠性与开放工程</div>
+          <h2 id="quality-title">引用找得到，<br>质量有记录</h2>
+          <p>DeepRead 会记录获取的来源范围、内容缺口和核验结果，方便读者决定哪些地方值得回到原文再看。</p>
+          <a class="text-link" href="https://github.com/PensiveFei/deep-read-summarize/blob/v0.8.1/benchmarks/quality/README.md">查看公开评测基准</a>
+        </div>
+        <div class="quality-details">
+          <article><h3>逐字核对关键引文</h3><p>原文可读取时，对照取得的文本与标注行范围核对逐字引文。缺少证据时保留未核验状态。</p></article>
+          <article><h3>16 个公开评测样本</h3><p>评测覆盖关键事实、可定位引文、无来源支持的结论和耗时，并提供人工复核模板。</p></article>
+          <article><h3>解析器可扩展</h3><p>可覆盖内置解析器或新增资料类型。开发者可按需启用缓存与续跑，调整分块、输出和校验规则。</p></article>
+          <article><h3>跨系统持续集成</h3><p>公开测试覆盖 Windows、macOS 和 Linux。仓库提供代码、技术文档和贡献指南，便于复现与提交改进。</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section shell" id="examples" aria-labelledby="examples-title">
+      <div class="section-heading heading-spread">
+        <div><h2 id="examples-title">直接看阅读笔记</h2><p>打开公开样例，看看 DeepRead 怎样组织论文脉络、关键引用和局限。</p></div>
+        <a class="text-link" href="https://github.com/PensiveFei/deep-read-summarize/tree/v0.8.1/examples">全部样例与说明</a>
+      </div>
+      <div class="examples-grid">
+        <article class="sample">
+          <div class="sample-kind">论文精读</div>
+          <h3>Chain-of-Thought Prompting</h3>
+          <p>把推理提示的研究问题、实验对比和适用条件整理在一份结构化笔记里。</p>
+          <a class="text-link" href="https://github.com/PensiveFei/deep-read-summarize/blob/v0.8.1/examples/chain-of-thought.md">阅读样例笔记</a>
+        </article>
+        <article class="sample">
+          <div class="sample-kind">论文精读</div>
+          <h3>大语言模型的情绪智力</h3>
+          <p>沿着研究设计和评测方法阅读论文，并回看结论的依据与局限。</p>
+          <a class="text-link" href="https://github.com/PensiveFei/deep-read-summarize/blob/v0.8.1/examples/emotional-intelligence.md">阅读样例笔记</a>
+        </article>
+        <article class="sample">
+          <div class="sample-kind">历史视频笔记</div>
+          <h3>Andrej Karpathy 的 LLM 入门讲座</h3>
+          <p>按主题浏览长视频讲解中的概念、举例与关键段落。</p>
+          <a class="text-link" href="https://github.com/PensiveFei/deep-read-summarize/blob/v0.8.1/examples/intro-to-llms-video.md">阅读样例笔记</a>
+        </article>
+      </div>
+    </section>
+
+    <section class="section roadmap-band" id="roadmap" aria-labelledby="roadmap-title">
+      <div class="shell">
+        <div class="section-heading">
+          <div class="eyebrow">开发方向</div>
+          <h2 id="roadmap-title">构建跨平台的精读与研究引擎</h2>
+          <p>从已发布的 DSH 插件出发，探索 ChatGPT、Claude 与 MCP 接入，扩展模型配置，并持续评估事实性、覆盖率、稳定性和成本。</p>
+        </div>
+        <div class="roadmap-grid">
+          <figure>
+            <a class="art-link" href="assets/deepread-architecture.webp" data-art aria-label="查看 DeepRead 跨平台架构宣传图全图">
+              <img src="assets/deepread-architecture-small.webp" srcset="assets/deepread-architecture-small.webp 960w, assets/deepread-architecture.webp 2400w" sizes="(max-width: 730px) 92vw, 580px" alt="DeepRead 跨平台接入、模型生态、精读引擎与可靠性评估四条开发方向" width="2400" height="1350" loading="lazy">
+            </a>
+            <figcaption>跨平台接入与模型生态</figcaption>
+          </figure>
+          <figure>
+            <a class="art-link" href="assets/deepread-engine.webp" data-art aria-label="查看 DeepRead 精读与研究引擎宣传图全图">
+              <img src="assets/deepread-engine-small.webp" srcset="assets/deepread-engine-small.webp 960w, assets/deepread-engine.webp 2400w" sizes="(max-width: 730px) 92vw, 580px" alt="DeepRead 精读引擎从多种输入、正文解析与分块走向知识组织和评测的构想" width="2400" height="1350" loading="lazy">
+            </a>
+            <figcaption>精读引擎与评测体系</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <div class="shell section next-steps">
+      <section id="install" class="install" aria-labelledby="install-title">
+        <div class="eyebrow">现在可用</div>
+        <h2 id="install-title">在 DSH 中开始精读</h2>
+        <p>首次启动 DSH Desktop 以初始化桌面配置，退出应用后通过 DSH 命令安装插件。</p>
+        <div class="command-wrap">
+          <code id="install-command">dsh plugin --profile desktop add deep-read-summarize</code>
+          <button type="button" class="copy-button" data-copy="install-command" hidden>复制</button>
+        </div>
+        <p class="copy-status" role="status" data-copy-status hidden></p>
+        <a class="text-link" href="https://github.com/PensiveFei/deep-read-summarize#开始使用">安装与首次使用指南</a>
+      </section>
+      <section class="join" id="join" aria-labelledby="join-title">
+        <div class="eyebrow">Early Contributors Program</div>
+        <h2 id="join-title">一起把 DeepRead 做得更好</h2>
+        <p>欢迎不同经验水平的参与者。可以从真机测试、AI 评测与数据标注、工程开发、文档或社区维护入手。</p>
+        <div class="actions">
+          <a class="button button-primary" href="https://wj.qq.com/s2/29026799/6x6r/">报名参与</a>
+          <a class="text-link" href="https://github.com/PensiveFei/deep-read-summarize/blob/main/CONTRIBUTING.md">贡献指南</a>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell footer-inner">
+      <a class="brand" href="#top"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>DeepRead</a>
+      <nav aria-label="项目外部链接">
+        <a href="assets/deepread-showcase-qr.png" download="DeepRead-Showcase-QR.png">展示页二维码</a>
+        <a href="https://github.com/PensiveFei/deep-read-summarize">GitHub</a>
+        <a href="https://www.npmjs.com/package/deep-read-summarize">npm</a>
+        <a href="https://github.com/PensiveFei/deep-read-summarize/releases">发布记录</a>
+        <a href="https://awesome-dsh-plugin.com/zh/p/PensiveFei/deep-read-summarize/">社区收录</a>
+      </nav>
+    </div>
+  </footer>
+  <dialog class="image-dialog" aria-label="宣传图全图" data-art-dialog>
+    <form method="dialog"><button class="button button-small button-outline" type="submit" autofocus>关闭</button></form>
+    <img alt="" width="2400" height="1350">
+  </dialog>
+</body>
+</html>
