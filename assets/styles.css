@@ -217,6 +217,13 @@ main {
 .next-steps h2 { margin-top: .35rem; font-size: clamp(1.55rem, 2.52vw, 2.35rem); text-wrap: pretty; }
 .next-steps p { margin-top: .6rem; }
 .next-steps .actions { margin-top: 1.15rem; gap: .85rem 1.15rem; }
+.contributor-benefits { margin-top: 1.35rem; }
+.contributor-benefits h3 { color: var(--cyan-strong); font-size: 1.17rem; line-height: 1.4; }
+.contributor-benefits dl { display: grid; gap: .8rem; margin: .65rem 0 0; }
+.contributor-benefits dl > div { padding-top: .65rem; border-top: 1px solid var(--line-soft); }
+.contributor-benefits dt { font-weight: 700; }
+.contributor-benefits dd { margin: .2rem 0 0; color: var(--muted); }
+.install { align-self: start; }
 .install > .text-link { margin-top: .95rem; }
 .command-wrap { display: flex; align-items: center; justify-content: space-between; gap: .35rem .7rem; margin-top: .9rem; padding: .68rem .77rem; border: 1px solid #30536d; border-radius: .55rem; background: #071422; }
 .command-wrap code { min-width: 0; color: var(--cyan-strong); font-family: "Cascadia Code", Consolas, "Courier New", monospace; font-size: .86rem; overflow-wrap: anywhere; }
