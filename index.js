@@ -150,7 +150,7 @@ function readingTool(engine, defaults, registry, getLlm) {
       // Acquire first, then snapshot the actual file in the host. The second
       // workflow sees the same acquisition but cannot forge the host snapshot.
       async function runChecked(useCache, canRetry, useResume) {
-        const localBefore = sourceProof.readLocalInput(args.input.trim());
+        const localBefore = sourceProof.readLocalInput(args.input.trim(), { digestOnly: true });
         let prepared = await runWorkflow(Object.assign({}, startArgs, { __cachePrepare: true, __planFromSnapshot: !!budget.profile }));
         if (!prepared.__cachePrepared) {
           if (prepared.ok === true) {
@@ -234,9 +234,10 @@ function readingTool(engine, defaults, registry, getLlm) {
                 hits[i] = part.note;
                 settled[i] = true;
                 checkpointTimings[i] = Object.assign({}, part.readTiming, { resumed: false });
-                const current = sourceProof.readRunSource(options.tempDir, prepared.tempDir, prepared.tempFile);
                 if (part.note.trim()) {
-                  if (before && current && before.digest === current.digest && keys[i] && readCache.portable(part.note, prepared.tempDir) && readCache.write(options.tempDir, keys[i], part.note, true)) checkpointsSaved++;
+                  const eligible = before && keys[i] && readCache.portable(part.note, prepared.tempDir);
+                  const current = eligible && sourceProof.readRunSource(options.tempDir, prepared.tempDir, prepared.tempFile, { digestOnly: true });
+                  if (current && before.digest === current.digest && readCache.write(options.tempDir, keys[i], part.note, true)) checkpointsSaved++;
                   else unsavedChunkIds.push(prepared.chunkPlan[i].id);
                 }
               } catch (error) { stopped = true; firstError = firstError || error; }
@@ -249,7 +250,7 @@ function readingTool(engine, defaults, registry, getLlm) {
         }
         const result = await runWorkflow(Object.assign({}, startArgs, { __cacheResume: resume, __hostVerification: true }));
         if (!hostPlan || !result.contextBudget) result.contextBudget = budgetReport;
-        const after = sourceProof.readRunSource(options.tempDir, prepared.tempDir, prepared.tempFile);
+        const after = before && sourceProof.readRunSource(options.tempDir, prepared.tempDir, prepared.tempFile, { digestOnly: true });
         const stable = !!before && !!after && before.digest === after.digest;
         // Preserve the previous cache behavior: retry once without cached reads
         // when the acquired source changes. Never silently trust a changed file.
@@ -272,9 +273,11 @@ function readingTool(engine, defaults, registry, getLlm) {
         }
         const candidate = result.__verificationCandidate;
         if (result.ok === true && candidate && typeof candidate.note === 'string' && Array.isArray(candidate.issues) && candidate.checks && candidate.evidence) {
-          const localAfter = sourceProof.readLocalInput(args.input.trim());
+          const canConfirmLocal = candidate.sourceStatus !== 'partial' && prepared.selectedType !== 'video' &&
+            stable && localBefore && localBefore.digest === before.digest;
+          const localAfter = canConfirmLocal && sourceProof.readLocalInput(args.input.trim(), { digestOnly: true });
           const sourceStatus = candidate.sourceStatus === 'partial' ? 'partial' :
-            prepared.selectedType !== 'video' && stable && localBefore && localAfter && localBefore.digest === localAfter.digest && localBefore.digest === before.digest ? 'complete' : 'unknown';
+            localAfter && localAfter.digest === before.digest ? 'complete' : 'unknown';
           const issues = candidate.issues.slice();
           const checks = Object.assign({}, candidate.checks);
           const lineCountMatches = stable && Number.isInteger(candidate.evidence.totalLines) && candidate.evidence.totalLines === before.lines.length;

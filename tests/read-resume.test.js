@@ -196,3 +196,20 @@ test('a real quote does not certify a fabricated or misplaced chunk excerpt or p
   assert.equal(valid.qualityPassed, true);
   assert.equal(fs.existsSync(path.join(f.root, '.read-cache-v1')), true);
 });
+
+test('only the initial snapshot needs lines, and failed reads do not hash a checkpoint', async t => {
+  const f = fixture(t);
+  const proof = require('../lib/source-proof');
+  const original = proof.readRunSource;
+  const modes = [];
+  proof.readRunSource = function (...args) {
+    const result = original(...args);
+    modes.push(result.lines ? 'snapshot' : 'digest');
+    return result;
+  };
+  t.after(() => { proof.readRunSource = original; });
+  f.handler = id => id === 1 ? 'first block' : '';
+  const result = await f.run(resume);
+  assert.equal(result.readResume.saved, 1);
+  assert.deepEqual(modes, ['snapshot', 'digest', 'digest']);
+});

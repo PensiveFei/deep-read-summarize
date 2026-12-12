@@ -198,3 +198,21 @@ test('chunk excerpts respect prepared bounds, accept reordered evidence and span
     assert.equal(verify(bad), false);
   }
 });
+
+test('digest-only rechecks match the UTF-8 snapshot across buffers and detect same-size edits', t => {
+  const f = fixture(t), dir = path.join(f.root, 'run-digest');
+  fs.mkdirSync(dir);
+  const input = path.join(dir, 'input.txt');
+  const text = '\uFEFF' + 'a'.repeat(65531) + '中文\r\n' + '🌍\n'.repeat(15000);
+  fs.writeFileSync(input, text);
+  const snapshot = proof.readRunSource(f.root, dir, input);
+  assert.equal(snapshot.lines.length, 15001);
+  const readDigest = () => proof.readRunSource(f.root, dir, input, { digestOnly: true });
+  assert.deepEqual(readDigest(), { digest: snapshot.digest });
+  assert.deepEqual(proof.readLocalInput(input, { digestOnly: true }), { digest: snapshot.digest });
+  assert.equal(proof.readRunSource(dir, dir, input, { digestOnly: true }), null);
+  fs.writeFileSync(input, text.replace('中文', '文字'));
+  assert.notEqual(readDigest().digest, snapshot.digest);
+  fs.writeFileSync(input, '');
+  assert.equal(readDigest(), null);
+});
