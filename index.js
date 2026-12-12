@@ -282,6 +282,14 @@ function readingTool(engine, defaults, registry, getLlm) {
             checks.coverage = false;
             issues.push(stable ? '获取报告的总行数与实际原文不一致，无法确认全部分块覆盖' : '无法稳定读取本次原文，无法确认分块覆盖与引用');
           }
+          const excerpts = sourceProof.verifyChunkExcerpts(stable ? before : null, prepared.chunkPlan, candidate.evidence.chunkChecks);
+          if (!excerpts.verified) {
+            checks.sourceChecked = false;
+            checks.coverage = false;
+            if (stable) issues.push(excerpts.chunkId
+              ? '分块 ' + excerpts.chunkId + ' 的摘录与该块原文或行号不符，请人工复核'
+              : '分块摘录不完整，无法核实全部精读范围');
+          }
           const citationVerification = sourceProof.verifyCitations(stable ? before : null, candidate);
           const citationsVerified = citationVerification.status === 'verified' || citationVerification.status === 'not_applicable';
           if (!citationsVerified) {
@@ -290,7 +298,7 @@ function readingTool(engine, defaults, registry, getLlm) {
               ? '引文未出现在标注的原文行范围内，请核对笔记位置及核验证据'
               : citationVerification.status === 'mismatch' ? '引文或原文摘录未出现在标注的原文行范围内' : '程序未能读取或完整核验原文引用，请人工复核');
           }
-          const passed = candidate.passed === true && lineCountMatches && citationsVerified;
+          const passed = candidate.passed === true && lineCountMatches && excerpts.verified && citationsVerified;
           result.sourceStatus = sourceStatus;
           result.sourceComplete = sourceStatus === 'complete';
           result.coverageComplete = !!result.coverageComplete && lineCountMatches;

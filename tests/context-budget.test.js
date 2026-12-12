@@ -328,3 +328,13 @@ test('corrected character ranges survive checkpoint reuse without another Map ca
   assert.equal(second.coverageComplete, false);
   assert.equal(f.calls.filter(c => c.label === '精读块').length, 1);
 });
+
+test('disabling citations does not bypass verification of chunk excerpts in parallel QC', async t => {
+  const f = fixture(t, Array.from({ length: 80 }, () => 'plain text '.repeat(12)));
+  const result = await f.run();
+  assert.ok(f.calls.some(c => c.label === '分块原文核验'));
+  assert.equal(result.citationVerification.status, 'not_applicable');
+  assert.equal(result.qualityChecks.sourceChecked, false);
+  assert.equal(result.qualityPassed, false);
+  assert.match(result.note, /分块 1.*摘录/);
+});

@@ -33,7 +33,7 @@ function fixture(t) {
         if (options.label === '质量校验') {
           state.reviews++;
           return { sourceChecked: true, coverage: true, citationsReal: true, terminologyConsistent: true, languageConsistent: true,
-            chunkChecks: [{ chunkId: 1, startLine: 1, endLine: 2, sourceExcerpt: '第一行', covered: true }, { chunkId: 2, startLine: 3, endLine: 4, sourceExcerpt: '第三行', covered: true }],
+            chunkChecks: [{ chunkId: 1, startLine: 1, endLine: 2, sourceExcerpt: '第一行', covered: true }, { chunkId: 2, startLine: 3, endLine: 4, sourceExcerpt: state.secondExcerpt ?? '第三行', covered: true }],
             citationChecks: [{ quote: '第一行', sourceQuote: '第一行', chunkId: 1, startLine: 1, endLine: 1, location: '第 1 行', verified: true }], issues: [] };
         }
         throw new Error('unexpected: ' + options.label);
@@ -176,4 +176,23 @@ test('damaged checkpoints are ignored and the affected block is rerun', async t 
   assert.equal(f.calls.length, 1);
   assert.equal(result.readResume.resumed, 1);
   assert.equal(result.qualityPassed, true);
+});
+
+test('a real quote does not certify a fabricated or misplaced chunk excerpt or populate the cache', async t => {
+  const f = fixture(t);
+  const options = { readCache: true, readCacheIdentity: 'fixture/model-v1' };
+  for (const excerpt of ['虚构的摘录', '第一行', '第二行 第三行']) {
+    f.secondExcerpt = excerpt;
+    const result = await f.run(options);
+    assert.equal(result.citationVerification.status, 'verified');
+    assert.equal(result.qualityPassed, false, excerpt);
+    assert.equal(result.qualityChecks.coverage, false);
+    assert.equal(result.qualityChecks.sourceChecked, false);
+    assert.match(result.note, /分块 2.*摘录/);
+    assert.equal(fs.existsSync(path.join(f.root, '.read-cache-v1')), false);
+  }
+  f.secondExcerpt = '  第三行 \t 第四行  ';
+  const valid = await f.run(options);
+  assert.equal(valid.qualityPassed, true);
+  assert.equal(fs.existsSync(path.join(f.root, '.read-cache-v1')), true);
 });

@@ -5,6 +5,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+- 插件会逐块核对质检摘录。摘录缺失、错放或与原文不符时，保留笔记并提示复核，不写入已通过质检的精读缓存。
 - 未开启 Token 预算时，插件也会按已保存原文的实际行数补齐或裁剪精读范围。获取代理漏报或错报行数时仍提示覆盖未通过。
 
 ## [0.8.1] — 2026-12-09

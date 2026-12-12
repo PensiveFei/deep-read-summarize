@@ -185,3 +185,16 @@ test('missing plans cannot start a placeholder read without a saved snapshot', a
   assert.equal(result.stage, 'fetch');
   assert.equal(result.__cachePrepared, undefined);
 });
+
+test('chunk excerpts respect prepared bounds, accept reordered evidence and span search batches', () => {
+  const snapshot = { lines: [...Array(255).fill('x'), 'last', ...Array(256).fill(' '), 'next', 'other'] };
+  const plan = [{ id: 1, startLine: 1, endLine: 513 }, { id: 2, startLine: 514, endLine: 514 }];
+  const a = { chunkId: 1, startLine: 1, endLine: 513, covered: true, sourceExcerpt: 'last \n next' };
+  const b = { chunkId: 2, startLine: 514, endLine: 514, covered: true, sourceExcerpt: 'other' };
+  const verify = checks => proof.verifyChunkExcerpts(snapshot, plan, checks).verified;
+  assert.equal(verify([b, a]), true);
+  for (const bad of [[], [a], [b, b], [a, null], [a, { ...b, startLine: 513 }],
+    [a, { ...b, sourceExcerpt: '  ' }], [{ ...a, sourceExcerpt: 'next other' }, b]]) {
+    assert.equal(verify(bad), false);
+  }
+});
