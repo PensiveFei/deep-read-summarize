@@ -167,7 +167,7 @@ function readingTool(engine, defaults, registry, getLlm) {
         }
         if (!Array.isArray(prepared.chunkPrompts) || !Array.isArray(prepared.chunkPlan) || prepared.chunkPrompts.length !== prepared.chunkPlan.length || prepared.chunkPrompts.length > 12 || typeof prepared.tempFile !== 'string' || typeof prepared.tempDir !== 'string' || typeof prepared.selectedType !== 'string' || !prepared.fetched || typeof prepared.fetched !== 'object') throw new Error('deep_read_summarize returned invalid source preparation');
         const before = sourceProof.readRunSource(options.tempDir, prepared.tempDir, prepared.tempFile);
-        let hostPlan = null;
+        const planning = {};
         let budgetReport = budget.profile ? Object.assign({}, budget.profile) : budget;
         if (budget.profile) {
           const failBudget = (reason, details) => ({
@@ -184,15 +184,24 @@ function readingTool(engine, defaults, registry, getLlm) {
             plan = contextBudget.planChunks(before.lines, budgetReport, contextBudget.estimateTokens, options.maxChunks, prepared.chunkPlan.length);
           }
           if (!plan.ok) return failBudget(plan.reason, plan);
-          hostPlan = { sourceLines: before.lines.length, profile: budgetReport, chunks: plan.chunks, totalTokens: plan.totalTokens };
-          // The first pass acquired the source. Rebuild deterministic prompts
-          // with the host's verified line ranges, without another fetch agent.
+          planning.hostPlan = { sourceLines: before.lines.length, profile: budgetReport, chunks: plan.chunks, totalTokens: plan.totalTokens };
+        } else if (before && (prepared.planError || prepared.fetched.totalLines !== before.lines.length)) {
+          planning.sourceLines = before.lines.length;
+        } else if (prepared.planError) {
+          return { ok: false, stage: 'fetch', fatal: false, message: prepared.planError, timings: prepared.timings, readTimings: [] };
+        }
+        const { hostPlan } = planning;
+        if (hostPlan || planning.sourceLines) {
+          // Rebuild prompts before computing cache keys. Reuse the acquisition
+          // and the same coordinates for Map, checkpoints and the final review.
           const initialTimings = prepared.timings;
           prepared = await runWorkflow(Object.assign({}, startArgs, { __cachePrepare: true,
-            __cacheResume: { tempDir: prepared.tempDir, selectedType: prepared.selectedType, fetched: prepared.fetched, hostPlan } }));
+            __cacheResume: { tempDir: prepared.tempDir, selectedType: prepared.selectedType, fetched: prepared.fetched, ...planning } }));
           if (!prepared.__cachePrepared) return prepared;
           if (!Array.isArray(prepared.chunkPlan) || !Array.isArray(prepared.chunkPrompts) ||
-              prepared.chunkPlan.length !== plan.chunks.length || prepared.chunkPrompts.length !== plan.chunks.length) throw new Error('invalid budgeted preparation');
+              !prepared.chunkPlan.length || prepared.chunkPlan.length > options.maxChunks ||
+              prepared.chunkPrompts.length !== prepared.chunkPlan.length ||
+              (hostPlan && prepared.chunkPlan.length !== hostPlan.chunks.length)) throw new Error('invalid snapshot preparation');
           if (initialTimings && prepared.timings) {
             prepared.timings.fetch += initialTimings.fetch || 0;
             prepared.timings.detect += initialTimings.detect || 0;
@@ -202,7 +211,7 @@ function readingTool(engine, defaults, registry, getLlm) {
         const cacheHits = keys.map(function (key) { return useCache && key ? readCache.read(options.tempDir, key) : null; });
         const checkpointHits = keys.map(function (key, i) { return useResume && key && !cacheHits[i] ? readCache.read(options.tempDir, key, true) : null; });
         const hits = keys.map(function (_, i) { return cacheHits[i] || checkpointHits[i]; });
-        const resume = { tempDir: prepared.tempDir, selectedType: prepared.selectedType, fetched: prepared.fetched, prompts: prepared.chunkPrompts, hits: hits, ...(hostPlan ? { hostPlan } : {}) };
+        const resume = { tempDir: prepared.tempDir, selectedType: prepared.selectedType, fetched: prepared.fetched, prompts: prepared.chunkPrompts, hits: hits, ...planning };
         if (exec.signal && exec.signal.aborted) throw new Error('deep_read_summarize was cancelled before source verification');
         let checkpointTimings = null, checkpointElapsed = 0, checkpointsSaved = 0, unsavedChunkIds = [];
         if (useResume) {

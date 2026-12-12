@@ -198,11 +198,10 @@ if (selectedType === "repo" && !(fetched.metadata && typeof fetched.metadata.rev
 // 先校验完整计划，按行排序、裁掉重复覆盖并补齐缺口，再合并相邻块。
 // 块数上限约束的是子代理数量，不能通过丢掉尾部原文来实现。
 const rawPlan = (fetched && fetched.chunkPlan) || [];
-const snapshotPlanning = hostPlan || args.__planFromSnapshot;
-if (!snapshotPlanning && rawPlan.length === 0) { timings.fetch = Date.now() - fetchStartedAt; return timedResult({ ok: false, stage: "fetch", fatal: false, message: "分块计划为空" }); }
+const snapshotLines = hostPlan ? hostPlan.sourceLines : cacheResume && cacheResume.sourceLines;
 const declaredLines = Number.isSafeInteger(fetched.totalLines) && fetched.totalLines > 0 ? fetched.totalLines : 0;
-// A budgeted acquisition is provisional until the host reads the actual file.
-const planLines = hostPlan ? hostPlan.sourceLines : args.__planFromSnapshot ? 0 : declaredLines;
+// Use the saved EOF for reading, but keep the original declaration for QC.
+const planLines = snapshotLines || (args.__planFromSnapshot ? 0 : declaredLines);
 const validPlan = [];
 for (let i = 0; i < rawPlan.length; i++) {
   const c = rawPlan[i] || {};
@@ -216,12 +215,18 @@ for (let i = 0; i < rawPlan.length; i++) {
     endLine: planLines > 0 ? Math.min(e, planLines) : e
   });
 }
-// In the first preparation the range is only a group-count hint. Once the
-// snapshot exists the host plan supplies all actual Map coordinates.
-if (validPlan.length === 0 && snapshotPlanning) {
-  validPlan.push({ topic: "原文", startLine: 1, endLine: hostPlan ? hostPlan.sourceLines : 1 });
+if (!validPlan.length && (snapshotLines || args.__planFromSnapshot)) {
+  validPlan.push({ topic: "原文", startLine: 1, endLine: snapshotLines || 1 });
 }
-if (validPlan.length === 0) { timings.fetch = Date.now() - fetchStartedAt; return timedResult({ ok: false, stage: "fetch", fatal: false, message: "分块计划无效：行号区间缺失或非法" }); }
+if (!validPlan.length) {
+  timings.fetch = Date.now() - fetchStartedAt;
+  const message = rawPlan.length ? "分块计划无效：行号区间缺失或非法" : "分块计划为空";
+  // Only the host can recover missing coordinates from a saved file.
+  if (args.__cachePrepare) return timedResult({
+    __cachePrepared: true, planError: message, tempDir, tempFile, selectedType, fetched, chunkPlan: [], chunkPrompts: []
+  });
+  return timedResult({ ok: false, stage: "fetch", fatal: false, message });
+}
 validPlan.sort(function (a, b) { return a.startLine - b.startLine || a.endLine - b.endLine; });
 const coveredPlan = [];
 let nextLine = 1;
@@ -245,7 +250,7 @@ const groups = Math.min(maxChunks, coveredPlan.length, knownLines);
 // any absent, stale or malformed candidate falls back to line balancing.
 let balancedEnds = null;
 const balancePlan = fetched && fetched.balancePlan;
-if (declaredLines > 0 && balancePlan && balancePlan.totalLines === declaredLines &&
+if (declaredLines > 0 && planLines === declaredLines && balancePlan && balancePlan.totalLines === declaredLines &&
     Array.isArray(balancePlan.candidates)) {
   const matches = balancePlan.candidates.filter(function (candidate) {
     return candidate && candidate.groups === groups;
@@ -302,7 +307,7 @@ if (hostPlan) {
   });
   log("上下文预算分块：" + budgetReport.mode + "，" + chunkPlan.length + " 块");
 }
-const coverageComplete = hostPlan ? fetched.totalLines === hostPlan.sourceLines : declaredLines > 0;
+const coverageComplete = snapshotLines ? declaredLines === snapshotLines : declaredLines > 0;
 if (!coverageComplete) log("警告：获取结果缺少有效 totalLines，只能确认已知行号范围的覆盖");
 log("分块计划：" + rawPlan.length + " -> " + chunkPlan.length + " 块（上限 " + maxChunks + "，保留全部已知内容）");
 
@@ -588,7 +593,7 @@ let qualityChecks = {};
 let checkedQuotes = [], checkedLineLocators = [];
 let qualityEvidence = { sourceFile: tempFile, totalLines: declaredLines, failedChunkIds: failedChunkIds, chunkChecks: [], citationChecks: [] };
 const structureOptions = { minWords: minWords, fastMode: fastMode, expectedFrontmatter: fm };
-const sourceContext = { sourceFile: tempFile, input: input, totalLines: declaredLines,
+const sourceContext = { sourceFile: tempFile, input: input, totalLines: snapshotLines || declaredLines,
   kind: kind, textSource: textSource, sourceStatus: sourceStatus, sourceComplete: sourceComplete,
   chunkPlan: chunkPlan, readEvidence: readEvidence.map(function (r) {
     return { chunkId: r.chunkId, topic: r.topic, startLine: r.startLine, endLine: r.endLine, readSucceeded: r.readSucceeded };

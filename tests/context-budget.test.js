@@ -288,3 +288,43 @@ test('host snapshot supplies the Map ranges even without usable suggested ranges
     assert.ok(f.calls.some(call => call.label === '精读块'));
   }
 });
+
+test('character reads use the saved EOF even with a stale balance plan, bad count or missing ranges', async t => {
+  const lines = ['source', 'second', 'last'];
+  for (const totalLines of [1, 9, undefined, 3.7, 3]) {
+    const f = fixture(t, lines, 10, {
+      totalLines,
+      chunkPlan: totalLines === 3 ? [] : [{ id: 1, topic: 'first', startLine: 1, endLine: 1 }],
+      balancePlan: { totalLines, candidates: [{ groups: 2, endLines: [1, totalLines] }] }
+    });
+    const r = await f.run({ contextBudget: false, maxChunks: 2 });
+    assert.equal(r.ok, true);
+    assert.equal(r.contextBudget.mode, 'characters');
+    assert.equal(r.coverageComplete, totalLines === 3);
+    if (totalLines !== 3) assert.equal(r.qualityPassed, false);
+    assert.equal(f.calls.filter(c => c.label === '获取+分块').length, 1);
+    const reads = f.calls.filter(c => c.label === '精读块');
+    assert.ok(reads.length <= 2);
+    let next = 1;
+    for (const { prompt } of reads) {
+      const [, offset, limit] = prompt.match(/offset=(\d+), limit=(\d+)/);
+      assert.equal(Number(offset), next);
+      next += Number(limit);
+    }
+    assert.equal(next, lines.length + 1, 'every saved line must reach a reader exactly once');
+  }
+});
+
+test('corrected character ranges survive checkpoint reuse without another Map call', async t => {
+  const f = fixture(t, ['source', 'second', 'last'], 10, {
+    totalLines: 1, chunkPlan: [{ topic: 'original', startLine: 1, endLine: 1 }]
+  });
+  const options = { contextBudget: 'auto', maxChunks: 1, resumeReads: true, readCacheIdentity: 'test/v1' };
+  const first = await f.run(options);
+  assert.equal(first.readTimings[0].endLine, 3);
+  assert.equal(first.readResume.saved, 1);
+  const second = await f.run(options);
+  assert.equal(second.readResume.resumed, 1);
+  assert.equal(second.coverageComplete, false);
+  assert.equal(f.calls.filter(c => c.label === '精读块').length, 1);
+});

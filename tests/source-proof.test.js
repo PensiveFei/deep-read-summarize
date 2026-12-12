@@ -23,7 +23,7 @@ function fixture(t, config = {}) {
           fs.mkdirSync(path.dirname(file), { recursive: true });
           if (!data.missing) fs.writeFileSync(file, data.source);
           return { saved: true, totalLines: data.totalLines || 3, metadata: { title: 'T', ...(data.partial ? { sourceStatus: 'partial' } : {}) },
-            chunkPlan: [{ id: 1, topic: 'all', startLine: 1, endLine: data.totalLines || 3 }] };
+            chunkPlan: data.chunkPlan || [{ id: 1, topic: 'all', startLine: 1, endLine: data.totalLines || 3 }] };
         }
         if (opts.label === '精读块') return '阅读结果';
         if (opts.label === '汇总成稿') {
@@ -177,4 +177,11 @@ test('fractional line counts cannot certify coverage on the character path', asy
   assert.equal(r.ok, true);
   assert.equal(r.coverageComplete, false);
   assert.equal(r.qualityPassed, false);
+});
+
+test('missing plans cannot start a placeholder read without a saved snapshot', async t => {
+  const result = await fixture(t, { missing: true, chunkPlan: [] }).run();
+  assert.equal(result.ok, false);
+  assert.equal(result.stage, 'fetch');
+  assert.equal(result.__cachePrepared, undefined);
 });
