@@ -260,6 +260,32 @@ test('verification binds each response to the supplied source ranges', async t =
   }
 });
 
+test('a formatted review quote must agree with the note, physical row and original excerpt', async t => {
+  for (const mode of ['same', 'wrong label', 'wrong range', 'wrong draft', 'paraphrase', 'bad source', 'rejected']) {
+    await t.test(mode, async () => {
+      const f = await setup({ model: { contextWindow: 8192 }, async generate(call, _, next) {
+        if (call.phase === 'reduce' && mode === 'wrong draft') return textReply(draftFrom(call, { citationLine: 2 }));
+        const reply = await next();
+        if (call.phase !== 'verify') return reply;
+        const row = reply.output.value.citationChecks[0];
+        if (!row) return reply;
+        row.quote = '“' + row.quote + (mode === 'paraphrase' ? '！' : '') +
+          '”（原文第 ' + (mode === 'wrong label' ? 2 : 1) + ' 行）';
+        if (mode === 'wrong range') row.startLine = row.endLine = 2;
+        if (mode === 'bad source') row.sourceQuote = '虚构前缀' + row.sourceQuote;
+        if (mode === 'rejected') row.verified = false;
+        Object.freeze(row);
+        return reply;
+      } });
+      const result = await f.read();
+      assert.equal(result.status, 'completed');
+      assert.equal(result.qualityPassed, mode === 'same', result.issues.join('\n'));
+      assert.equal(result.citationVerification === 'verified', mode === 'same');
+      if (mode === 'same') assert.equal(result.evidence.citationEvidence[0].quote, replay.QUOTE);
+    });
+  }
+});
+
 test('Core supplies the trusted header for a Markdown body and checks any returned YAML', async t => {
   for (const mode of ['bare body', 'fenced body', 'invalid frontmatter']) {
     await t.test(mode, async () => {
