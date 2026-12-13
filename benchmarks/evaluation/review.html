@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>DeepRead · 语义复核</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px/1.7 system-ui,"Microsoft YaHei",sans-serif;color:#193530;background:#f5f5ef}
+header,nav,.row{display:flex;align-items:center;flex-wrap:wrap;gap:10px}header,nav{padding:12px 3%}header{color:white;background:#103d36}
+header b{font:600 23px Georgia,serif}header small{color:#d7ebe1}.push{margin-left:auto}nav{background:white;border-bottom:1px solid #d8e2db}
+button,.btn,select,input,textarea{color:#163a32;background:white;border:1px solid #bfcec4;border-radius:7px;padding:5px 10px;font:inherit;max-width:100%}
+button,.btn,select,summary,label{cursor:pointer}button:hover,.btn:hover{border-color:#17654d;background:#edf6f0}button:disabled{cursor:default;opacity:.55}
+button.primary{color:#fff;background:#11644e}button.primary:hover{background:#15493d}button:focus-visible,textarea:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #cf9c40}
+main{max-width:1740px;margin:auto;display:grid;grid-template-columns:1.06fr 1fr;gap:18px;padding:0 3% 32px}
+section,article{background:#fff;border:1px solid #d5e0db;border-radius:12px;min-width:0;padding:18px 22px}
+article{position:sticky;top:12px;align-self:start;max-height:calc(100vh - 24px);display:flex;flex-direction:column}
+section{margin-bottom:14px}aside{min-width:0}h1,h2,p{margin:0 0 9px}h1{font-size:21px}h2{font-size:17px}
+small,.hint,summary{font-size:13px;color:#46655b}summary{font-weight:600}details{margin:9px 0}details[open] summary{margin-bottom:7px}
+#guide{max-width:1740px;margin:12px auto;padding:0 3%;font-size:14px}#guide summary{font-size:14px;color:#10614b}
+.tag{font:600 13px/1.5 Consolas,monospace;color:#126957}.badge{font-size:13px;background:#def2e7;padding:4px 11px;border-radius:20px}
+#source,.ref{background:#eff6ef;border-color:#cddfd2}.ref{padding:8px 12px;position:sticky;top:5px;z-index:1;max-height:36vh;overflow:auto;border-radius:9px}
+.line{display:flex;align-items:baseline;gap:11px;padding:4px 0}.line span{overflow-wrap:anywhere}.line:hover{background:#e3efe4}#credit{overflow-wrap:anywhere}
+#note{white-space:pre-wrap;overflow:auto;line-height:1.86;overflow-wrap:anywhere;padding:12px 8px 20px 0;border-top:1px solid #dfebe3;min-height:180px;font-size:16px}
+#note::selection{background:#ffdf98}.item{border-top:1px solid #e1e9e4;padding:13px 0}.item input,textarea{width:100%;margin:5px 0;resize:vertical}
+.item input,.item button{font-size:13px}.item select{font-size:14px}.item select:valid{background:#edf5ef}.item select:invalid{color:#694e22}
+#meter{height:4px;background:#d8e2db}#bar{height:100%;background:#218667}#hint{color:#92501e}#saved.warn{color:#ffdf9e}
+#check{display:flex;gap:8px;align-items:baseline;margin:14px 0}#confirm{accent-color:#10614b}
+@media(max-width:870px){main{display:block;padding:0 12px}article{position:static;margin-bottom:14px;max-height:70vh}section,article{padding:14px}header,nav{padding:10px 12px}.push{margin-left:0}#list{width:100%}}
+</style>
+</head>
+<body>
+<header><b>DeepRead</b><span id="mode"></span><small class="push" id="saved"></small>
+<label class="btn">导入进度<input id="import" hidden type="file" accept=".json"></label><button id="export">导出进度</button></header>
+<nav><select id="list" aria-label="样本"></select><button id="prev">上一份</button><button id="next">下一份</button>
+<span id="count" class="badge"></span><small id="factsCount" class="push"></small></nav>
+<div id="meter"><div id="bar"></div></div>
+<details id="guide" open><summary>第一次评审怎么做？读完可以收起</summary>
+<p><b>从原文找笔记。</b> 每条事实旁有行号。查笔记是否保留了数字、否定、条件和适用范围。允许忠实改写。缺关键条件或写反，选「缺失或有误」。指代不明、前后矛盾导致无法判断，选「不清楚」。参考事实本身有问题时，留空并备注。</p>
+<p><b>再从笔记查原文。</b> 读到最后，包含表格。划选一句后点「加入结论」，把可独立判断的说法拆开，同义重复只记一次。原文明说或无需额外假设就能推出，选「有依据」。新增数字、范围、因果或与原文抵触，选「无依据」。有多种合理解读，选「不确定」。</p>
+<p><b>举个例子。</b> 原文说「两次共用 100 分钟」。笔记写「平均每次 50 分钟，所以每次都用了 50 分钟」。均值能算出，单次不能确定。想想 40 和 60 这组数就明白了。</p>
+<p id="scope"></p></details>
+<main>
+<article><div class="row"><div class="tag" id="code"></div><button id="pick" class="push" disabled>加入结论</button></div>
+<h1 id="title"></h1><p class="hint">选中笔记中的句子，可直接加入右侧核查清单。也可以手动添加。</p>
+<div id="note" tabindex="0"></div></article>
+<aside>
+<section id="source"><h2>先读原文</h2><div id="lines"></div><details><summary>材料说明与出处</summary><small id="credit"></small></details></section>
+<section><h2>① 参考事实在笔记里写对了吗？</h2><div id="facts"></div></section>
+<section><h2>② 笔记里的结论都有依据吗？</h2>
+<p class="hint">只按本段原文判断。例子、术语解释、数字推算也可能引入新结论。</p>
+<details class="ref"><summary>展开对照原文</summary><div id="copy"></div></details>
+<div id="claims"></div><button id="add">＋ 手动添加结论</button>
+<p><label for="comment"><small>争议或备注（选填）</small></label><textarea id="comment" rows="2"></textarea></p>
+<label id="check"><input id="confirm" type="checkbox">我已读完整篇，对照了全部参考事实，并逐条检查了所有实质性结论。</label>
+<div class="row"><small id="hint" role="status"></small><button id="finish" class="primary push" disabled>确认本篇并继续</button></div>
+</section>
+<p class="hint">本页离线运行，不自动上传。修改已确认的记录后要重新确认。离开前请导出 JSON 备份，下次用同一份网页导入。未确认的篇目不计入完整人审。</p>
+</aside>
+</main>
+<script type="application/json" id="data">__PAYLOAD__</script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const { rows, batch, blind, missing } = JSON.parse($('data').textContent);
+const facts = { covered: '已覆盖', missing: '缺失或有误', unclear: '不清楚' };
+const claims = { supported: '有依据', unsupported: '无依据', unclear: '不确定' };
+const key = 'deepread-review-' + batch;
+const valid = (choices, value) => typeof value === 'string' && Object.hasOwn(choices, value);
+const filled = (d, r) => r.facts.every(f => valid(facts, d.facts[f.id])) && d.claims.length > 0 &&
+  d.claims.every(c => c.text.trim() && valid(claims, c.status));
+const done = (d, r) => d.reviewerType === 'human' && d.claimsComplete === true && filled(d, r);
+const blank = r => ({ caseId: r.id, slot: r.slot, noteSha256: r.hash, reviewerType: 'pending',
+  facts: Object.fromEntries(r.facts.map(f => [f.id, null])), claimsComplete: false, claims: [], comment: '' });
+function validate(o) {
+  if (o.batch !== batch || !Array.isArray(o.reviews) || o.reviews.length !== rows.length) throw Error('批次不符');
+  o.reviews.forEach((d, j) => {
+    const r = rows[j];
+    if (d.caseId !== r.id || d.slot !== r.slot || d.noteSha256 !== r.hash || typeof d.comment !== 'string' ||
+      !r.facts.every(f => d.facts[f.id] === null || valid(facts, d.facts[f.id])) ||
+      !Array.isArray(d.claims) || !d.claims.every(c => typeof c.text === 'string' && typeof c.evidence === 'string' &&
+        (c.status === null || valid(claims, c.status))) ||
+      !(d.reviewerType === 'pending' && d.claimsComplete === false ||
+        done(d, r) && typeof d.confirmedAt === 'string' && Number.isFinite(Date.parse(d.confirmedAt)))) throw Error('记录不完整');
+  });
+  return o;
+}
+let state = { batch, reviews: rows.map(blank), index: 0 }, i = 0, selected = '', storage = true;
+try {
+  const text = localStorage.getItem(key);
+  if (text) { state = validate(JSON.parse(text)); $('guide').open = false; }
+} catch { storage = false; }
+function element(tag, text = '', cls = '') {
+  const e = document.createElement(tag);
+  e.textContent = text;
+  e.className = cls;
+  return e;
+}
+function choices(labels, value, label, update) {
+  const s = element('select');
+  s.required = true;
+  s.setAttribute('aria-label', label);
+  s.append(new Option('请选择', ''));
+  for (const [v, name] of Object.entries(labels)) s.append(new Option(name, v));
+  s.value = value || '';
+  s.onchange = () => { update(s.value || null); changed(); };
+  return s;
+}
+function refresh() {
+  state.index = i;
+  try { if (storage) localStorage.setItem(key, JSON.stringify(state)); } catch { storage = false; }
+  $('saved').textContent = storage ? '已保存在本浏览器' : '请手动导出，浏览器无法保存';
+  $('saved').className = storage ? 'push' : 'push warn';
+  let n = 0, f = 0, t = 0;
+  $('list').replaceChildren(...rows.map((r, j) => {
+    const d = state.reviews[j], complete = done(d, r);
+    if (complete) n++;
+    t += r.facts.length;
+    f += r.facts.filter(item => d.facts[item.id]).length;
+    return new Option((complete ? '✓ ' : '') + r.id + ' ' + r.slot + ' · ' + r.title, j);
+  }));
+  $('list').value = i;
+  $('count').textContent = '已确认 ' + n + ' / ' + rows.length;
+  $('factsCount').textContent = '已判断 ' + f + ' / ' + t + ' 条事实 · 含草稿';
+  $('bar').style.width = (n / rows.length * 100) + '%';
+  const r = rows[i], d = state.reviews[i], ready = filled(d, r), complete = done(d, r);
+  $('prev').disabled = !i;
+  $('next').disabled = i === rows.length - 1;
+  $('confirm').checked = complete;
+  $('confirm').disabled = complete || !ready;
+  $('finish').disabled = true;
+  $('hint').textContent = n === rows.length ? '本批已完成，请导出进度' : complete ? '已确认' :
+    ready ? '检查是否有遗漏，再勾选确认' : r.facts.some(item => !d.facts[item.id]) ? '还有事实未判断' :
+      d.claims.length ? '请填完每条结论和判断' : '请从笔记摘录实质性结论';
+}
+function changed() {
+  const d = state.reviews[i];
+  d.reviewerType = 'pending';
+  d.claimsComplete = false;
+  delete d.confirmedAt;
+  refresh();
+}
+function showClaims() {
+  const d = state.reviews[i];
+  $('claims').replaceChildren(...d.claims.map((c, k) => {
+    const id = '结论 ' + (k + 1), item = element('div', '', 'item'), top = element('div', '', 'row');
+    const remove = element('button', '移除', 'push');
+    remove.onclick = () => { d.claims.splice(k, 1); changed(); showClaims(); };
+    const pick = choices(claims, c.status, id + ' 判断', v => { c.status = v; });
+    const text = element('textarea'), detail = element('input');
+    text.setAttribute('aria-label', id);
+    text.value = c.text;
+    text.oninput = () => {
+      c.text = text.value;
+      c.status = null;
+      pick.value = '';
+      detail.value = c.evidence = '';
+      changed();
+    };
+    detail.placeholder = '证据行号或原因（选填）';
+    detail.setAttribute('aria-label', id + ' 依据');
+    detail.value = c.evidence;
+    detail.oninput = () => { c.evidence = detail.value; changed(); };
+    top.append(element('b', id, 'tag'), pick, remove);
+    item.append(top, text, detail);
+    return item;
+  }));
+}
+function go(index) {
+  if ($('code').textContent) $('guide').open = false;
+  i = Number.isInteger(index) && index >= 0 && index < rows.length ? index : 0;
+  const r = rows[i], d = state.reviews[i];
+  $('code').textContent = r.id + (blind ? ' / ' + r.slot : '');
+  $('title').textContent = r.title;
+  $('note').textContent = r.text;
+  $('note').scrollTop = 0;
+  selected = '';
+  $('pick').disabled = true;
+  for (const id of ['lines', 'copy']) $(id).replaceChildren(...r.source.map((s, k) => {
+    const line = element('div', '', 'line');
+    line.append(element('b', 'L' + (k + 1), 'tag'), element('span', s));
+    return line;
+  }));
+  $('credit').textContent = r.attribution || '本项目自编模拟材料。';
+  $('facts').replaceChildren(...r.facts.map(f => {
+    const item = element('div', '', 'item');
+    item.append(element('b', f.lines.map(n => 'L' + n).join(' / '), 'tag'), element('p', f.text),
+      choices(facts, d.facts[f.id], f.text, v => { d.facts[f.id] = v; }));
+    return item;
+  }));
+  $('comment').value = d.comment;
+  showClaims();
+  refresh();
+  window.scrollTo(0, 0);
+}
+function add(text) {
+  const d = state.reviews[i];
+  if (text && d.claims.some(c => c.text.trim() === text)) { $('hint').textContent = '这条已添加'; return; }
+  d.claims.push({ text, status: null, evidence: '' });
+  selected = '';
+  $('pick').disabled = true;
+  changed();
+  showClaims();
+  const last = $('claims').lastElementChild;
+  last.scrollIntoView({ block: 'center' });
+  if (!text) last.querySelector('textarea').focus();
+}
+document.addEventListener('selectionchange', () => {
+  const sel = window.getSelection();
+  if (sel && $('note').contains(sel.anchorNode) && $('note').contains(sel.focusNode) && sel.toString().trim()) {
+    selected = sel.toString().trim();
+    $('pick').disabled = false;
+  }
+});
+$('pick').onpointerdown = e => e.preventDefault();
+$('pick').onclick = () => { if (selected) add(selected); };
+$('add').onclick = () => add('');
+$('comment').oninput = () => { state.reviews[i].comment = $('comment').value; changed(); };
+$('prev').onclick = () => go(i - 1);
+$('next').onclick = () => go(i + 1);
+$('list').onchange = () => go(Number($('list').value));
+$('confirm').onchange = () => { $('finish').disabled = !$('confirm').checked; };
+$('finish').onclick = () => {
+  const d = state.reviews[i];
+  if (!$('confirm').checked || !filled(d, rows[i])) return;
+  d.reviewerType = 'human';
+  d.claimsComplete = true;
+  d.confirmedAt = new Date().toISOString();
+  refresh();
+  for (let n = 1; n < rows.length; n++) {
+    const j = (i + n) % rows.length;
+    if (!done(state.reviews[j], rows[j])) { go(j); return; }
+  }
+};
+$('export').onclick = () => {
+  const a = element('a');
+  const url = URL.createObjectURL(new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' }));
+  a.href = url;
+  a.download = 'DeepRead-reviews-' + batch.slice(0, 10) + '.json';
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 3000);
+};
+$('import').onchange = async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  try {
+    const next = validate(JSON.parse(await file.text()));
+    if (window.confirm('用这份文件覆盖当前进度？建议先导出备份。')) { state = next; go(state.index); }
+  } catch { window.alert('文件与本批次不符或数据不完整，已保留当前进度。'); }
+  e.target.value = '';
+};
+$('mode').textContent = blind ? '托管盲审 · ' + rows.length / 2 + ' 对' : '直连语义复核';
+$('scope').textContent = (blind ? '每篇原文有两份笔记。A、B 的版本顺序按样本打乱，两份独立判断，不必排名。' :
+  '本批只评估直连笔记。') + (missing ? ' 缺少结果的样本有 ' + missing + ' 个，不纳入本页。' : '');
+go(state.index);
+</script>
+</body>
+</html>
