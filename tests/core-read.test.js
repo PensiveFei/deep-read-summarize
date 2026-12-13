@@ -341,6 +341,38 @@ test('Reduce can copy a literal excerpt with its original physical line', async 
     { quote, location: { startLine: 3, endLine: 3 }, status: 'verified' });
 });
 
+test('transcript examples keep literal text and the physical line, including during repair', async () => {
+  const quote = 'There is a ten-minute break between the sessions.';
+  const rows = ['[00:00:00] Example workshop', '[00:00:12] ' + quote];
+  const example = '> “' + quote + '”（原文第 2 行）';
+  const f = await setup({ typeHint: 'video', model: { contextWindow: 16000 },
+    options: { maxRetries: 1, maxChunks: 1 }, generate(call) {
+      if (call.phase === 'map') return textReply('The break lasts ten minutes.');
+      if (call.phase === 'reduce') return textReply(draftFrom(call).split('## 2.')[0]);
+      if (call.phase === 'repair') return textReply(draftFrom(call, { citationLine: null, suffix: example }));
+      const complete = call.messages[1].content.includes('## 4. 引用');
+      return { status: 'completed', output: { kind: 'json', value: {
+        sourceChecked: true, coverage: true, citationsReal: complete, terminologyConsistent: true, languageConsistent: true,
+        issues: [], chunkChecks: [{ chunkId: '1', startLine: 1, endLine: 2, sourceExcerpt: rows[0], covered: true }],
+        citationChecks: complete ? [{ chunkId: '1', startLine: 2, endLine: 2, quote,
+          sourceQuote: rows[1], location: '原文第 2 行', verified: true }] : []
+      } }, ...observation };
+    } });
+  const sha256 = require('node:crypto').createHash('sha256').update(rows.join('\n')).digest('hex');
+  f.ports.source = {
+    async acquire() { return { id: 'transcript', sha256, lineCount: 2, status: 'complete' }; },
+    async readLines() { return { snapshotId: 'transcript', sha256, complete: true,
+      lines: rows.map((text, index) => ({ number: index + 1, text })) }; },
+    async confirm() { return { snapshotIntact: true, inputStable: true }; }
+  };
+  const result = await f.read();
+  assert.equal(result.qualityPassed, true, result.issues?.join('\n') || result.error?.message);
+  assert.deepEqual(phases(f), ['map', 'reduce', 'verify', 'repair', 'verify']);
+  for (const phase of ['reduce', 'repair']) assert.ok(attempts(f, phase)[0].messages[1].content.includes(example));
+  assert.match(attempts(f, 'verify')[0].messages[0].content, /sourceExcerpt.*不拼接/);
+  assert.deepEqual(result.citations, [{ quote, location: { startLine: 2, endLine: 2 }, status: 'verified' }]);
+});
+
 test('QC rejects a changed snapshot and distinguishes changed input from an unknown source', async t => {
   for (const mode of ['substituted-page', 'same-id-different-rows', 'changed-input', 'partial-source', 'unknown-source']) {
     await t.test(mode, async () => {
