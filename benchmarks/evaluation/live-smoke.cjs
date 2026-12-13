@@ -170,10 +170,30 @@ function samePath(work, candidate, expected) {
   return typeof candidate === 'string' && path.relative(expected, path.resolve(work, candidate)) === '';
 }
 
+// Classify a missing file without exporting session data, arguments or errors.
+// A completed tool event by itself never proves the note was returned or saved.
+function missingFileReason(stdout) {
+  let events;
+  try { events = stdout.trim().split(/\r?\n/).map(line => JSON.parse(line)); }
+  catch (_) { return 'Missing Markdown file and unreadable DSH events.'; }
+  for (const tool of [DSH_TOOL, 'write']) {
+    const ids = new Set();
+    let completed = false;
+    for (const event of events) {
+      if (event?.type === 'tool_call' && event.tool === tool && event.callId) ids.add(event.callId);
+      if (event?.type === 'tool_result' && ids.has(event.callId) && event.status === 'completed' && !event.error) completed = true;
+    }
+    if (!ids.size) return 'Missing Markdown file. No parent ' + tool + ' call.';
+    if (!completed) return 'Missing Markdown file. Incomplete parent ' + tool + ' call.';
+  }
+  return 'Parent write completed without a Markdown file in the isolated directory.';
+}
+
 function verifyDshRun({ stdout, sessions, work, source, provider, model, parentModel }) {
   const output = path.join(work, 'output');
   check(fs.existsSync(output) && fs.lstatSync(output).isDirectory(), 'DSH did not use the isolated output directory.');
   const file = newestNote(output);
+  if (!file) throw new SmokeError(missingFileReason(stdout));
   check(file && fs.lstatSync(file).isFile() && inside(fs.realpathSync(output), fs.realpathSync(file)),
     'DSH did not create a regular Markdown note inside the isolated output directory.');
   const bytes = fs.readFileSync(file);
@@ -232,7 +252,7 @@ function dshPatch({ home, input, provider, model, parentModel }) {
 const DSH_TASK = [
   '必须调用 deep_read_summarize 精读 ./input.md。',
   '参数固定为 input="./input.md"、type="auto"、options={"lengthMode":"concise","minWords":1}。',
-  '然后用 write 工具把返回的 note 原样写到返回的 filePath，只写一次。',
+  '只要工具返回非空 note 和 filePath，就必须用 write 工具将 note 原样写到 filePath，只写一次。即使有质量提示也要保存待核验笔记。',
   '用 read 工具从第 1 行读取整个已保存文件。保留所有内容和质量提示，最后报告路径。'
 ].join('');
 

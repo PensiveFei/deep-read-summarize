@@ -201,6 +201,22 @@ test('v1 DSH binds the Core note to a completed parent tool, write and read in t
   assert.ok(proof.modelCalls.every(call => call.route === null && call.usage === null));
 });
 
+test('missing DSH files distinguish an absent call, failed tool or missing write without disclosing raw events', async t => {
+  const result = await coreResult();
+  const input = dshEvidence(t, result);
+  fs.unlinkSync(path.join(input.work, 'output', 'note.md'));
+  const events = input.stdout.trim().split('\n').map(line => JSON.parse(line));
+  function reason(stream, expected) {
+    const stdout = stream.map(event => JSON.stringify({ ...event, private: 'never print me' })).join('\n');
+    assert.throws(() => verifyDshRun({ ...input, stdout }), err => expected.test(err.message) && !err.message.includes('never print me'));
+  }
+  reason(events.slice(0, 1), /No parent deep_read_summarize call/);
+  reason(events.slice(0, 2), /Incomplete parent deep_read_summarize call/);
+  reason(events.slice(0, 3), /No parent write call/);
+  reason(events.slice(0, 4), /Incomplete parent write call/);
+  reason(events, /Parent write completed without/);
+});
+
 test('v1 DSH rejects a missing tool call, a handwritten or altered note, and the wrong profile route', async t => {
   const result = await coreResult();
   assert.throws(() => verifyDshRun(dshEvidence(t, result, { omit: 'deep_read_summarize' })), /没有成功调用/);
