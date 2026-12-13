@@ -341,6 +341,38 @@ test('Reduce can copy a literal excerpt with its original physical line', async 
     { quote, location: { startLine: 3, endLine: 3 }, status: 'verified' });
 });
 
+test('short single-line inputs keep Map commentary out of the draft without bypassing citation checks', async () => {
+  const quote = 'The café closes its doors at noon.';
+  const commentary = 'The owners want a long lunch break.';
+  const lines = ['', quote, ''];
+  const sha256 = require('node:crypto').createHash('sha256').update(lines.join('\n')).digest('hex');
+  const f = await setup({ typeHint: 'book', options: { maxChunks: 1, contextBudget: false }, generate(call) {
+    if (call.phase === 'map') return textReply(commentary);
+    if (call.phase === 'reduce') {
+      assert.match(call.messages[0].content, /仅复制给定的一条逐字引文/);
+      assert.ok(call.messages[1].content.includes('> “' + quote + '”（原文第 2 行）'));
+      assert.ok(!call.messages[1].content.includes(commentary));
+      return textReply(draftFrom(call, { citationLine: null, suffix: '> “' + commentary + '”（原文第 2 行）' }));
+    }
+    return { status: 'completed', output: { kind: 'json', value: {
+      sourceChecked: true, coverage: true, citationsReal: true, terminologyConsistent: true, languageConsistent: true,
+      issues: [], chunkChecks: [{ chunkId: '1', startLine: 1, endLine: 3, sourceExcerpt: quote, covered: true }],
+      citationChecks: [{ chunkId: '1', startLine: 2, endLine: 2, quote: commentary,
+        sourceQuote: commentary, location: '原文第 2 行', verified: true }]
+    } }, ...observation };
+  } });
+  f.ports.source = {
+    async acquire() { return { id: 'excerpt', sha256, lineCount: 3, status: 'complete' }; },
+    async readLines() { return { snapshotId: 'excerpt', sha256, complete: true,
+      lines: lines.map((text, index) => ({ number: index + 1, text })) }; },
+    async confirm() { return { snapshotIntact: true, inputStable: true }; }
+  };
+  const result = await f.read();
+  assert.deepEqual(phases(f), ['map', 'reduce', 'verify']);
+  assert.equal(result.qualityPassed, false);
+  assert.equal(result.citationVerification, 'mismatch');
+});
+
 test('transcript examples keep literal text and the physical line, including during repair', async () => {
   const quote = 'There is a ten-minute break between the sessions.';
   const rows = ['[00:00:00] Example workshop', '[00:00:12] ' + quote];
