@@ -25,6 +25,7 @@ const readCache = require('./lib/read-cache');
 const sourceProof = require('./lib/source-proof');
 const quality = require('./lib/quality');
 const contextBudget = require('./lib/context-budget');
+const { createDshCoreRoute, selectDshDirectProfile } = require('./lib/composition/dsh');
 
 module.exports.name = 'deep-read-summarize';
 module.exports.inject = ['skills'];
@@ -39,6 +40,7 @@ function normalizeOptions(config) {
   if (raw && typeof raw === 'object' && !Array.isArray(raw) && raw === config) {
     raw = Object.assign({}, raw);
     delete raw.customParsersDir; // plugin-only executable extension directory
+    delete raw.coreLocalText; // trusted profile opt-in, never a tool option
   }
   return normalizeWorkflowOptions(raw, { mode: 'config', warn: function (message) { console.warn(message); } });
 }
@@ -67,6 +69,11 @@ function buildSkillContent(config = {}, runtime = {}) {
       '调用 `' + runtime.toolName + '`，只提交 input / type / options。工具返回完整 note 与建议 filePath；必须按上文执行同名文件询问、落盘和质量报告。',
       'args 示例（options 是本 profile 的默认值；选择 lengthMode 预设时，省略用户未明确指定的 minWords 和 fastMode，以免示例默认值覆盖预设）：',
       '```json', JSON.stringify(argsExample, null, 2), '```'].join('\n');
+  }
+  if (runtime.direct ?? Boolean(selectDshDirectProfile(config))) {
+    return [body.trim(), '', '## 精读工具不可用',
+      '当前 profile 选择了直连 DeepSeek。请报告精读工具暂不可用。需要使用其他线路时，由 profile 管理者显式切换。'
+    ].join('\n');
   }
   return [
     body.trim(),
@@ -98,7 +105,7 @@ function optionalService(ctx, name) {
   return ctx[name];
 }
 
-function readingTool(engine, defaults, registry, getLlm) {
+function readingTool(engine, defaults, registry, getLlm, runCore) {
   return {
     name: 'deep_read_summarize',
     description: '深度精读书籍、论文、视频、博客文章、代码仓库或网页，返回完整 Markdown 笔记、建议保存路径及原文质量核验结果。拿到结果后必须检查同名文件并保存 note；质量未通过或有内容缺口时必须报告。',
@@ -133,6 +140,9 @@ function readingTool(engine, defaults, registry, getLlm) {
       if (!exec || !exec.agent) throw new Error('deep_read_summarize requires a calling agent');
       if (exec.signal && exec.signal.aborted) throw new Error('deep_read_summarize was cancelled before start');
       const startArgs = { input: args.input, type: args.type || 'auto', options: options };
+      const coreResult = runCore?.(startArgs, exec);
+      if (coreResult) return await coreResult;
+
       const script = workflow.buildSelfContainedScript(registry);
       async function runWorkflow(runArgs) {
         const run = engine.start({ script: script, meta: workflow.meta,
@@ -346,6 +356,31 @@ function readingTool(engine, defaults, registry, getLlm) {
   };
 }
 
+function registerReadingTool(ctx, tools, engine, config, registry, direct, runtime) {
+  const getService = name => {
+    try { return optionalService(ctx, name); } catch (_) { return null; }
+  };
+  const managed = Object.hasOwn(config ?? {}, 'coreLocalText') && config.coreLocalText === true;
+  const core = direct || managed
+    ? createDshCoreRoute({
+      engine, getService, direct,
+      transport: runtime.transport ?? (direct && typeof globalThis.fetch === 'function' ? (url, init) => globalThis.fetch(url, init) : undefined),
+      getApiKey: runtime.getApiKey ?? (direct ? () => process.env.DEEPSEEK_API_KEY : undefined),
+      now: runtime.now, observe: runtime.observe, replay: direct ? undefined : runtime.replay,
+      usesCustomParser(type) {
+        const types = type === 'auto' ? schemas.fetchResultSchema.properties.kind.enum : [type];
+        return types.some(kind => path.dirname(registry.sourceFor(registry.parsers[kind]) || '') !== path.join(__dirname, 'parsers'));
+      }
+    })
+    : null;
+  const release = tools.register(readingTool(engine, normalizeOptions(config), registry, () => getService('llm'), core?.execute));
+  return function () {
+    const pending = core?.dispose();
+    if (typeof release === 'function') release();
+    return pending;
+  };
+}
+
 function skillDefinition(config, runtime) {
   const skillDir = path.join(__dirname, 'skills', 'deep-read-summarize');
   return {
@@ -360,13 +395,13 @@ function skillDefinition(config, runtime) {
 
 // Cordis inject() owns a child fiber which activates/restarts as these optional
 // services appear/disappear. Keep a fallback skill while that child is pending.
-function applyWithServiceLifecycle(ctx, config, registry) {
+function applyWithServiceLifecycle(ctx, config, registry, direct, runtime) {
   let stopped = false;
-  let releaseSkill = ctx.skills.register(skillDefinition(config, { registry: registry }));
+  let releaseSkill = ctx.skills.register(skillDefinition(config, { registry, direct: !!direct }));
   function replaceSkill(toolName) {
     if (typeof releaseSkill === 'function') releaseSkill();
     releaseSkill = undefined;
-    releaseSkill = ctx.skills.register(skillDefinition(config, { registry: registry, toolName: toolName }));
+    releaseSkill = ctx.skills.register(skillDefinition(config, { registry, toolName, direct: !!direct }));
   }
   function parentCanRegister() {
     // Public Cordis FiberState: LOADING=1, ACTIVE=2; never restore while unloading.
@@ -374,12 +409,11 @@ function applyWithServiceLifecycle(ctx, config, registry) {
   }
   // Cordis treats callbacks with a prototype as constructors. An arrow keeps
   // the returned cleanup function in its effect lifecycle.
-  const child = ctx.inject(['tools', 'workflowEngine'], (ready) => {
+  const child = ctx.inject(direct ? ['tools'] : ['tools', 'workflowEngine'], (ready) => {
     const tools = optionalService(ready, 'tools');
-    const engine = optionalService(ready, 'workflowEngine');
-    const releaseTool = tools.register(readingTool(engine, normalizeOptions(config), registry, () => {
-      try { return optionalService(ready, 'llm'); } catch (_) { return null; }
-    }));
+    const engine = direct ? undefined : optionalService(ready, 'workflowEngine');
+    if (typeof tools?.register !== 'function' || (!direct && typeof engine?.start !== 'function')) return;
+    const releaseTool = registerReadingTool(ready, tools, engine, config, registry, direct, runtime);
     try { replaceSkill('deep_read_summarize'); }
     catch (error) {
       if (typeof releaseTool === 'function') releaseTool();
@@ -387,13 +421,15 @@ function applyWithServiceLifecycle(ctx, config, registry) {
       throw error;
     }
     return function () {
+      let pending;
       try {
         if (typeof releaseSkill === 'function') releaseSkill();
         releaseSkill = undefined;
       } finally {
-        if (typeof releaseTool === 'function') releaseTool();
-        if (parentCanRegister()) replaceSkill();
+        try { pending = releaseTool(); }
+        finally { if (parentCanRegister()) replaceSkill(); }
       }
+      return pending;
     };
   });
   return async function () {
@@ -407,28 +443,36 @@ function applyWithServiceLifecycle(ctx, config, registry) {
 }
 
 /** Cordis 插件入口：注册运行时技能，使模型可直接执行精读 workflow。 */
-const apply = (ctx, config = {}) => {
+function applyWithRuntime(ctx, config, runtime) {
   const registry = configuredRegistry(config);
-  if (typeof ctx.inject === 'function') return applyWithServiceLifecycle(ctx, config, registry);
+  const direct = selectDshDirectProfile(config);
+  if (typeof ctx.inject === 'function') return applyWithServiceLifecycle(ctx, config, registry, direct, runtime);
   const tools = optionalService(ctx, 'tools');
-  const engine = optionalService(ctx, 'workflowEngine');
-  const canRunDirectly = tools && typeof tools.register === 'function' && engine && typeof engine.start === 'function';
-  const unregisterTool = canRunDirectly ? tools.register(readingTool(engine, normalizeOptions(config), registry, () => {
-    try { return optionalService(ctx, 'llm'); } catch (_) { return null; }
-  })) : undefined;
+  const engine = direct ? undefined : optionalService(ctx, 'workflowEngine');
+  const canRunDirectly = typeof tools?.register === 'function' && (direct || typeof engine?.start === 'function');
+  const unregisterTool = canRunDirectly ? registerReadingTool(ctx, tools, engine, config, registry, direct, runtime) : undefined;
   let unregisterSkill;
   try { unregisterSkill = ctx.skills.register(skillDefinition(config, {
-    registry: registry, toolName: canRunDirectly ? 'deep_read_summarize' : undefined
+    registry, toolName: canRunDirectly ? 'deep_read_summarize' : undefined, direct: !!direct
   })); } catch (error) {
     if (typeof unregisterTool === 'function') unregisterTool();
     throw error;
   }
   if (!canRunDirectly) return unregisterSkill;
   return function () {
+    let pending;
     try { if (typeof unregisterSkill === 'function') unregisterSkill(); }
-    finally { if (typeof unregisterTool === 'function') unregisterTool(); }
+    finally { if (typeof unregisterTool === 'function') pending = unregisterTool(); }
+    return pending;
   };
-};
+}
+
+// The official Cordis apply uses the default binding. A trusted in-process
+// composition can supply the same tool with a replay binding and observation.
+function createDshApply(runtime = {}) {
+  return (ctx, config = {}) => applyWithRuntime(ctx, config, runtime);
+}
+const apply = createDshApply();
 
 // 兼容旧式加载（部分工具按 load() 读取插件定义）
 function load() {
@@ -436,6 +480,7 @@ function load() {
 }
 
 module.exports.apply = apply;
+module.exports.createDshApply = createDshApply;
 module.exports.load = load;
 module.exports.workflow = workflow;
 module.exports.parsers = parsers;
