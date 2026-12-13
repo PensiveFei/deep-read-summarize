@@ -44,6 +44,27 @@ test('scoring verifies exact quote ranges but does not guess semantic coverage',
   assert.equal(bench.scoreCase(item, result, review).citations.total, 0);
 });
 
+test('scoring checks the line locations stated in the note', () => {
+  const quote = 'A fox crossed the meadow.';
+  const item = {
+    id: 'web-s99',
+    source: [quote, 'A heron stood by the pond.'],
+    quotes: [{ text: quote, line: 1 }]
+  };
+  const result = example(item);
+  const wrongLine = result.note + '（原文第 2 行）';
+  const correctLine = result.note + '（原文第 1 行）';
+  const repeatedQuote = correctLine + '\n“' + quote + '”（原文第 2 行）';
+  const mismatch = { total: 1, verified: 0, mismatch: 1, unverified: 0 };
+
+  assert.deepEqual(bench.scoreCase(item, { ...result, note: wrongLine }).citations, mismatch);
+  assert.deepEqual(bench.scoreCase(item, { ...result, note: correctLine }).citations,
+    { total: 1, verified: 1, mismatch: 0, unverified: 0 });
+  assert.deepEqual(bench.scoreCase(item, { ...result, note: repeatedQuote }).citations, mismatch);
+  assert.deepEqual(bench.scoreCase(item, { note: correctLine }).citations,
+    { total: 1, verified: 0, mismatch: 0, unverified: 1 });
+});
+
 test('reports only compare matching reviewed examples and matching model settings', () => {
   const { corpus, digest } = bench.loadCorpus(), item = corpus.cases[0], result = example(item);
   const review = { caseId: item.id, reviewerType: 'human', facts: { sample: 'covered', dose: 'missing', result: 'unclear' },

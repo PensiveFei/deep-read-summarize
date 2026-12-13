@@ -5,8 +5,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const quality = require('../../lib/quality');
-const proof = require('../../lib/source-proof');
+const { checkNoteStructure } = require('../../lib/core/note');
+const { createCitationCandidate, reviewCitationEvidence } = require('../../lib/core/evidence');
 const corpusPath = path.join(__dirname, 'cases.json');
 
 function loadCorpus() {
@@ -34,11 +34,13 @@ function loadCorpus() {
 
 function scoreCase(item, result, review) {
   if (!result || typeof result.note !== 'string') return { id: item.id, status: 'missing_result' };
-  const structure = quality.checkNoteStructure(result.note, { minWords: 0, fastMode: true, expectedFrontmatter: [] });
-  const citations = structure.quotes.map(function (quote) {
-    const candidate = { quotes: [quote], requireCitations: true, evidence: result.qualityEvidence || {} };
-    return proof.verifyCitations({ lines: item.source }, candidate).status;
+  const structure = checkNoteStructure(result.note, { minWords: 0, fastMode: true });
+  const candidate = createCitationCandidate(structure, result.qualityEvidence || {}, {
+    requireCitations: true, textSource: item.type === 'repo' ? 'repository-files' : undefined
   });
+  const { quoteResults } = reviewCitationEvidence(item.source, candidate);
+  const verified = quoteResults.filter(quote => quote.status === 'verified').length;
+  const mismatch = quoteResults.filter(quote => quote.status === 'mismatch').length;
   const facts = review && review.facts && typeof review.facts === 'object' ? review.facts : {};
   const validStatuses = ['covered', 'missing', 'unclear'];
   const reviewMatches = !!review && review.caseId === item.id && review.reviewerType === 'human';
@@ -50,8 +52,7 @@ function scoreCase(item, result, review) {
     facts: factComplete ? { covered: item.facts.filter(fact => facts[fact.id] === 'covered').length,
       missing: item.facts.filter(fact => facts[fact.id] === 'missing').length,
       unclear: item.facts.filter(fact => facts[fact.id] === 'unclear').length, total: item.facts.length } : null,
-    citations: { total: citations.length, verified: citations.filter(status => status === 'verified').length,
-      mismatch: citations.filter(status => status === 'mismatch').length, unverified: citations.filter(status => status === 'unverified').length },
+    citations: { total: structure.quotes.length, verified, mismatch, unverified: structure.quotes.length - verified - mismatch },
     claims: claimsComplete ? { total: review.claims.length,
       unsupported: review.claims.filter(claim => claim.status === 'unsupported').length,
       unclear: review.claims.filter(claim => claim.status === 'unclear').length } : null,

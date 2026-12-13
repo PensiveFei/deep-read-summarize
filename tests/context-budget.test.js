@@ -5,7 +5,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
-const { estimateTokens, createCounter, resolveBudget, boundaryScores, planChunks } = require('../lib/context-budget');
+const legacyBudget = require('../lib/context-budget');
+const { estimateTokens, createCounter, resolveBudget, boundaryScores, planChunks } = legacyBudget;
+const planning = require('../lib/core/planning');
+const { createLocalSource } = require('../lib/hosts/local-source');
 const { normalizeWorkflowOptions } = require('../lib/options');
 const plugin = require('../index');
 
@@ -163,6 +166,144 @@ test('hard context and chunk ceilings never silently drop source lines', async (
   assertCoverage(planChunks(lines, profile, estimateTokens, 12), lines, profile);
 });
 
+test('Core computes a budget from injected capacity in a sandbox without Node or a host', () => {
+  const sandbox = { module: { exports: {} } };
+  const filename = path.join(__dirname, '../lib/core/planning.js');
+  vm.runInNewContext(fs.readFileSync(filename, 'utf8'), sandbox, { filename });
+  const { resolveContextBudget, estimateTokens: estimate, planChunks: plan } = sandbox.module.exports;
+  const resolved = resolveContextBudget('auto', { contextWindow: 8192, maxOutputTokens: 512 });
+  assert.deepEqual(JSON.parse(JSON.stringify(resolved)), { profile: {
+    contextWindow: 8192, outputReserve: 512, systemReserve: 2048, toolReserve: 819, safetyReserve: 410,
+    inputBudget: 4403, sourceBudget: 3011, targetTokens: 12000
+  } });
+  const explicit = resolveContextBudget({ contextWindow: 4096, outputReserve: 256 }, { contextWindow: 8192, maxOutputTokens: 512 });
+  assert.equal(explicit.profile.contextWindow, 4096);
+  assert.equal(explicit.profile.outputReserve, 256);
+  assert.equal(resolveContextBudget('auto', { contextWindow: null, maxOutputTokens: 512 }).reason, 'model_capacity_unavailable');
+  assert.equal(resolveContextBudget(false).reason, 'disabled');
+  assert.equal(estimate('汉🚲'), Buffer.byteLength('汉🚲'));
+  const planned = plan(['汉🚲'], {
+    budget: resolved.profile, readLimits: { maxLines: 1, maxLineChars: 3, maxBytes: 7 }, maxChunks: 1
+  });
+  assert.equal(planned.ok, true);
+  assert.equal(planned.chunks[0].endLine, 1);
+  assert.equal(estimateTokens, planning.estimateTokens);
+  assert.equal(boundaryScores, planning.boundaryScores);
+});
+
+test('Core read windows fit the local SourcePort limits and cover each physical line once', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'drs-planned-pages-'));
+  const file = path.join(root, 'input.md');
+  const readLimits = { maxLines: 2, maxBytes: 6, maxLineChars: 3 };
+  const scope = createLocalSource({ root, readLimits });
+  t.after(() => {
+    scope.dispose();
+    fs.rmSync(file, { force: true });
+    fs.rmdirSync(root);
+  });
+  const lines = ['甲', 'AB', '', '🚲', '尾', '🚲', 'X', 'Y', 'Z'];
+  fs.writeFileSync(file, lines.join('\r\n') + '\r\n', 'utf8');
+  const signal = new AbortController().signal;
+  const snapshot = await scope.source.acquire({ kind: 'local_text', ref: 'input.md' }, signal);
+  const { profile: budget } = planning.resolveContextBudget('auto', { contextWindow: 8192, maxOutputTokens: 512 });
+  const counted = [];
+  const result = planning.planChunks(lines, {
+    budget, readLimits, maxChunks: 1, countTokens(text, lineNumber) {
+      counted.push([text, lineNumber]);
+      return lineNumber;
+    }
+  });
+  assert.equal(result.ok, true);
+  assert.equal(snapshot.lineCount, lines.length);
+  assert.deepEqual(counted, lines.map((line, i) => [(i + 1) + ': ' + line + '\n', i + 1]));
+  assert.equal(result.totalTokens, 54);
+  assert.equal(result.chunks[0].estimatedTokens, 54 + 5 * 64);
+  const covered = [];
+  const windows = result.chunks[0].readWindows;
+  assert.deepEqual(windows.map(page => [page.startLine, page.endLine]), [[1, 2], [3, 4], [5, 5], [6, 7], [8, 9]]);
+  for (const window of windows) {
+    const page = await scope.source.readLines(snapshot, window, signal);
+    assert.equal(page.complete, true);
+    assert.equal(page.snapshotId, snapshot.id);
+    assert.equal(page.sha256, snapshot.sha256);
+    assert.ok(page.lines.length <= readLimits.maxLines);
+    assert.ok(Buffer.byteLength(page.lines.map(line => line.text).join('\n')) <= readLimits.maxBytes);
+    covered.push(...page.lines);
+  }
+  assert.deepEqual(covered, lines.map((text, i) => ({ number: i + 1, text })));
+
+  // The compatibility wrapper still accounts for DSH's rendered row prefix.
+  assert.deepEqual(planChunks(lines, { ...budget, readMaxLines: 2, readMaxBytes: 6, readMaxLineChars: 3 },
+    estimateTokens, 1), { ok: false, reason: 'unreadable_long_line', line: 1 });
+});
+
+const structuredPlan = {
+  budget: { inputBudget: 900, sourceBudget: 440, targetTokens: 240 },
+  readLimits: { maxLines: 10, maxBytes: 1000, maxLineChars: 200 },
+  maxChunks: 8, countTokens: () => 72
+};
+
+test('Core keeps headings with fenced code, formulas and tables when the hard budget fits', () => {
+  const fence = '\x60'.repeat(3);
+  const lines = [
+    '# Intro', 'Start.', 'Paragraph text.',
+    '# Code', fence + 'js', 'one', 'two', fence,
+    '# Math', '$$', 'x + y', '$$',
+    '# Table', '| a | b |', '| - | - |', '| 1 | 2 |'
+  ];
+  const result = planning.planChunks(lines, structuredPlan);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.chunks.map(chunk => [chunk.startLine, chunk.endLine, chunk.forcedBoundary]),
+    [[1, 3, false], [4, 8, false], [9, 12, false], [13, 16, false]]);
+  assert.ok(result.chunks.every(chunk => chunk.estimatedTokens <= structuredPlan.budget.sourceBudget));
+  assert.deepEqual(planning.planChunks(lines, structuredPlan), result);
+});
+
+test('Core marks mandatory cuts inside a fence and still covers all lines', () => {
+  const lines = ['# Code', '~~~js', ...Array(16).fill('line'), '~~~'];
+  const result = planning.planChunks(lines, { ...structuredPlan, maxChunks: 4 });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.chunks.map(chunk => [chunk.startLine, chunk.endLine, chunk.forcedBoundary]),
+    [[1, 5, true], [6, 10, true], [11, 15, true], [16, 19, false]]);
+  assert.ok(result.chunks.every(chunk => chunk.estimatedTokens <= structuredPlan.budget.sourceBudget));
+});
+
+test('Core separates an unreadable line, an indivisible over-budget line and a chunk ceiling', () => {
+  assert.deepEqual(planning.planChunks(['ok', '🚲'], {
+    ...structuredPlan, readLimits: { ...structuredPlan.readLimits, maxBytes: 3 }
+  }), { ok: false, reason: 'unreadable_long_line', line: 2 });
+  assert.deepEqual(planning.planChunks(['x'.repeat(201)], structuredPlan),
+    { ok: false, reason: 'unreadable_long_line', line: 1 });
+  assert.deepEqual(planning.planChunks(['a line that fits the page'], { ...structuredPlan, countTokens: () => 440 }), {
+    ok: false, reason: 'line_exceeds_context_budget', line: 1, totalTokens: 441, maxChunks: 8, sourceBudget: 440
+  });
+  assert.deepEqual(planning.planChunks(Array(6).fill('line'), { ...structuredPlan, maxChunks: 1 }),
+    { ok: false, reason: 'chunk_limit_exceeded', totalTokens: 438, maxChunks: 1, sourceBudget: 440 });
+  assert.deepEqual(planning.planChunks(['line'], { ...structuredPlan, budget: { ...structuredPlan.budget, sourceBudget: 0 } }),
+    { ok: false, reason: 'insufficient_context_budget' });
+  assert.deepEqual(planning.planChunks(['line'], { ...structuredPlan, readLimits: { ...structuredPlan.readLimits, maxLines: 0 } }),
+    { ok: false, reason: 'invalid_read_limits' });
+  assert.deepEqual(planChunks(['line'], {
+    ...structuredPlan.budget, readMaxBytes: 1000, readMaxLines: 10, readMaxLineChars: 200
+  }, () => 440, 8), { ok: false, reason: 'chunk_limit_exceeded', totalTokens: 441, maxChunks: 8, sourceBudget: 440 });
+});
+
+test('Core uses the byte estimate without a tokenizer and rejects invalid counts', async () => {
+  const lines = ['中文🚲', 'plain'];
+  const options = { ...structuredPlan, countTokens: undefined };
+  const missing = await createCounter({ encoding: 'o200k_base' }, null, async () => { throw new Error('missing peer'); });
+  assert.equal(missing.mode, 'estimated-tokens');
+  assert.equal(missing.reason, 'tokenizer_unavailable');
+  const fallback = planning.planChunks(lines, options);
+  assert.equal(fallback.ok, true);
+  assert.equal(fallback.totalTokens, lines.reduce((sum, line, i) => sum + Buffer.byteLength((i + 1) + ': ' + line + '\n') + 1, 0));
+  assert.deepEqual(planning.planChunks(lines, { ...options, countTokens: missing.count }), fallback);
+  for (const count of [-1, 1.5, NaN, 1n, '1', undefined]) {
+    assert.deepEqual(planning.planChunks(lines, { ...options, countTokens: () => count }),
+      { ok: false, reason: 'invalid_tokenizer_count', line: 1 });
+  }
+});
+
 // Full tool entry: real workflow VM, real host source snapshot, deterministic
 // agent stand-ins. No external model, network, or paid requests.
 function fixture(t, lines, mapLength = 10, fetchFields = {}) {
@@ -250,6 +391,22 @@ test('budgeted checkpoint prompts preserve cache identity across repeated runs',
   assert.equal(second.ok, true);
   assert.equal(second.readResume.resumed, first.chunksCount);
   assert.equal(f.calls.filter(c => c.label === '精读块').length, count);
+});
+
+test('host retries planning with byte estimates when the tokenizer fails during counting', async t => {
+  t.mock.method(legacyBudget, 'resolveBudget', async (...args) => {
+    const budget = await resolveBudget(...args);
+    return { profile: { ...budget.profile, mode: 'model-tokenizer', backend: 'fixture' },
+      count() { throw new Error('tokenizer counting failed'); } };
+  });
+  const f = fixture(t, ['source first line', 'source second line']);
+  const result = await f.run();
+  assert.equal(result.ok, true);
+  assert.equal(result.coverageComplete, true);
+  assert.equal(result.contextBudget.mode, 'estimated-tokens');
+  assert.equal(result.contextBudget.backend, 'utf8-bytes');
+  assert.equal(result.contextBudget.reason, 'tokenizer_count_failed');
+  assert.ok(f.calls.some(call => call.label === '精读块'));
 });
 
 test('unknown model capacity preserves the legacy character path', async t => {

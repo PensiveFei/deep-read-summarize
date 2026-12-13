@@ -47,8 +47,9 @@ const parsers = require("./parsers");
 const schemas = require("./schemas");
 const { buildParserBundle } = require("./lib/parser-bundle");
 const { normalizeWorkflowOptions } = require("./lib/options");
-const quality = require("./lib/quality");
-const { estimateTokens } = require("./lib/context-budget");
+const note = require("./lib/core/note");
+const evidence = require("./lib/core/evidence");
+const { estimateTokens } = require("./lib/core/planning");
 
 /**
  * 把注册表里的解析器（buildPrompt）连同其依赖的 buildFetchPrompt 内联进
@@ -86,10 +87,13 @@ function buildSelfContainedScript(parserRegistry = parsers.registry) {
   return 'const __runtimePaths = ' + JSON.stringify(runtimePaths) + ';\n' +
     'const normalizeWorkflowOptions = ' + normalizeWorkflowOptions.toString() + ';\n' +
     'const estimateTokens = ' + estimateTokens.toString() + ';\n' +
-    'const __quality = { extractNote: ' + quality.extractNote.toString() +
-    ', checkNoteStructure: ' + quality.checkNoteStructure.toString() +
-    ', validateSourceCheck: ' + quality.validateSourceCheck.toString() +
-    ', decorateNote: ' + quality.decorateNote.toString() + ' };\n' +
+    'const sourceNotices = ' + note.sourceNotices.toString() + ';\n' +
+    'const __note = { sourceNotices, buildNoteTemplate: ' + note.buildNoteTemplate.toString() +
+    ', extractNote: ' + note.extractNote.toString() +
+    ', checkNoteStructure: ' + note.checkNoteStructure.toString() +
+    ', decorateNote: ' + note.decorateNote.toString() + ' };\n' +
+    'const __evidence = { createCitationCandidate: ' + evidence.createCitationCandidate.toString() +
+    ', validateSourceCheck: ' + evidence.validateSourceCheck.toString() + ' };\n' +
     RAW_SCRIPT.replace(marker, () => impl + "\nconst parsers = args._parsers || __parsers;");
 }
 
