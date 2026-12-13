@@ -14,12 +14,13 @@ on:
   workflow_dispatch:
     inputs:
       suite:
-        description: 'legacy 装配 / v1 三组合 / corpus 固定语料（48 份，使用固定模型，产生 API 费用）'
+        description: 'legacy 装配 / v1 三组合 / corpus 旧版与候选 48 份 / candidate 三组合及候选 32 份（均产生 API 费用）'
         type: choice
         options:
           - legacy
           - v1
           - corpus
+          - candidate
         default: legacy
       model:
         description: '模型 id（留空用仓库变量/默认 deepseek-v4-pro）'
@@ -87,7 +88,7 @@ jobs:
           retention-days: 14
 
   v1-smoke:
-    if: inputs.suite == 'v1'
+    if: inputs.suite == 'v1' || inputs.suite == 'candidate'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -124,13 +125,15 @@ jobs:
           retention-days: 14
 
   quality:
-    if: inputs.suite == 'corpus'
+    if: inputs.suite == 'corpus' || inputs.suite == 'candidate'
     runs-on: ubuntu-latest
     timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
-        mode: [baseline, managed, direct]
+        # A new candidate can reuse the unchanged baseline for blind review.
+        # Keep the comparison metadata and the public corpus fixed.
+        mode: ${{ fromJSON(inputs.suite == 'candidate' && '["managed","direct"]' || '["baseline","managed","direct"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
