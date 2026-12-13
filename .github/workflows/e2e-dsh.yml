@@ -13,8 +13,19 @@ name: E2E (DSH headless)
 on:
   workflow_dispatch:
     inputs:
+      suite:
+        description: 'legacy 装配检查或 v1 三组合候选验收'
+        type: choice
+        options:
+          - legacy
+          - v1
+        default: legacy
       model:
         description: '模型 id（留空用仓库变量/默认 deepseek-v4-pro）'
+        required: false
+        default: ''
+      direct_model:
+        description: 'v1 直连模型 id（留空用仓库变量/默认 deepseek-flash）'
         required: false
         default: ''
 
@@ -27,6 +38,7 @@ concurrency:
 
 jobs:
   e2e:
+    if: inputs.suite == 'legacy'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -70,5 +82,42 @@ jobs:
         with:
           name: e2e-dsh-artifacts
           path: e2e-artifacts/e2e-dsh/
+          if-no-files-found: warn
+          retention-days: 14
+
+  v1-smoke:
+    if: inputs.suite == 'v1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: Install pinned DSH runtime
+        continue-on-error: true
+        run: |
+          npm install --global pnpm@11
+          npm install --global @deepseek-ai/dsh@0.2.2-rc.5
+
+      # Selecting v1 authorizes only the shipped public fixture and the official
+      # DeepSeek origin. A pending case exits nonzero and still leaves a report.
+      - name: Accept the installed candidate across the v1 matrix
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          E2E_MODEL: ${{ inputs.model || vars.E2E_MODEL || 'deepseek-v4-pro' }}
+          E2E_DIRECT_MODEL: ${{ inputs.direct_model || vars.E2E_DIRECT_MODEL || 'deepseek-flash' }}
+        run: node benchmarks/evaluation/live-smoke.cjs --live
+
+      - name: Upload the v1 candidate and evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deepread-v1-smoke
+          path: e2e-artifacts/live-smoke/
           if-no-files-found: warn
           retention-days: 14

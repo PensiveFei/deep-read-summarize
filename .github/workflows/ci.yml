@@ -9,6 +9,14 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+env:
+  DEEPSEEK_API_KEY: ""
+  OPENAI_API_KEY: ""
+  ANTHROPIC_API_KEY: ""
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -17,6 +25,8 @@ jobs:
         node-version: [18, 20, 22, 24]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -40,27 +50,24 @@ jobs:
       - name: node:test suite
         run: npm run test:node
 
-      # 覆盖率门槛只在 ubuntu / Node 22 上卡一次：lcov reporter 需要 Node >= 22，
-      # 而平台分支（转写、路径、bash）在不同 OS 上执行到的代码不同——同一份阈值
-      # 去卡三个平台，结果不是「更严格」，而是 windows 永远红。
-      # 这一条是「新增代码有没有被测到」的唯一自动化判据；跑在 cross-platform 作业里
-      # 没有意义，所以只挂在 test 作业的 Node 22 上。
-      - name: Coverage gate (Node 22, ubuntu only)
-        if: matrix.node-version == 22
-        run: npm run test:coverage
-
       - name: Validate
         run: npm run validate
 
-      # Optional peers stay out of the default install. Exercise the real
-      # adapters on local fixtures in one CI job; no model download/API call.
-      - name: Optional tokenizer adapter tests (Node 22)
+      # Prepare the optional peers before isolating the test processes.
+      - name: Install optional tokenizer test dependencies (Node 22)
         if: matrix.node-version == 22
-        env:
-          DRS_REQUIRE_TOKENIZERS: '1'
+        run: npm install --no-save --package-lock=false --ignore-scripts js-tiktoken@1.0.21 @huggingface/tokenizers@0.2.0
+
+      # LCOV is gated on Ubuntu/Node 22. Only loopback is available to
+      # the tests, including the package install and the adapter matrix.
+      - name: Offline suite and coverage gate (Node 22, Ubuntu)
+        if: matrix.node-version == 22
         run: |
-          npm install --no-save --package-lock=false --ignore-scripts js-tiktoken@1.0.21 @huggingface/tokenizers@0.2.0
-          node --test tests/context-budget.test.js
+          sudo --non-interactive unshare --net -- bash -euo pipefail -c '
+            ip link set lo up
+            exec runuser -u "$SUDO_USER" -- env PATH="$1" npm_config_offline=true DRS_REQUIRE_TOKENIZERS=1 \
+              DEEPSEEK_API_KEY= OPENAI_API_KEY= ANTHROPIC_API_KEY= npm run test:coverage
+          ' offline-coverage "$PATH"
 
   # 转写引导脚本的平台分支只能在真实 runner 上验证：三个 OS 各跑一次 --self-check
   # （只解析路径，不安装、不下载、不联网）。真正的转写不在 CI 里跑——需要 uv 与
@@ -75,6 +82,8 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
