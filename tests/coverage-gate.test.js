@@ -3,11 +3,10 @@
 // 门槛写错的后果比没有门槛更糟：要么永远绿（没人再信它），要么因为一次正常重构
 // 就红（下一个人直接把它从 CI 里删掉）。所以解析与判定都做成纯函数，在这里逐条验。
 const assert = require('node:assert');
-const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 
-const { parseLcov, evaluate, MAINTAINER_SCRIPTS, MIN_FILE_LINES } = require('../scripts/coverage');
+const { parseLcov, evaluate, requiredRuntimeFiles, LIMITS, MIN_FILE_LINES } = require('../scripts/coverage');
 
 const HEALTHY = { lines: 80, branches: 70, functions: 80, fileLines: 40 };
 
@@ -105,17 +104,57 @@ test('evaluate leaves maintainer-only scripts out of the denominator', () => {
     { file: 'index.js', lf: 100, lh: 100, brf: 0, brh: 0, fnf: 0, fnh: 0 },
     { file: 'scripts/e2e-dsh.js', lf: 100, lh: 0, brf: 0, brh: 0, fnf: 0, fnh: 0 }
   ];
-  const report = evaluate(records, HEALTHY, ['scripts/e2e-dsh.js']);
+  const report = evaluate(records, HEALTHY, { shipped: ['index.js'] });
   assert.equal(report.ok, true, report.failures.join('; '));
   assert.equal(report.aggregate.lines, 100);
   assert.equal(report.skipped, 1);
 });
 
-test('the exclusion list comes from package.json and points at real files', () => {
-  const root = path.join(__dirname, '..');
-  const excluded = MAINTAINER_SCRIPTS();
-  assert.ok(excluded.includes('scripts/release.js'), excluded.join(', '));
-  for (const file of excluded) {
-    assert.ok(fs.existsSync(path.join(root, file)), 'package.json 排除了不存在的文件：' + file);
+test('the release coverage floors are unchanged and the runtime inventory includes both hosts and providers', () => {
+  assert.deepEqual(LIMITS, { lines: 86, branches: 83, functions: 88, fileLines: 40 });
+  const files = requiredRuntimeFiles();
+  for (const file of ['index.js', 'scripts/deepread.js', 'lib/core/read.js', 'lib/hosts/cli.js', 'lib/hosts/dsh/adapter.js',
+    'lib/composition/cli.js', 'lib/composition/dsh.js', 'lib/providers/deepseek.js', 'lib/providers/managed.js']) {
+    assert.ok(files.includes(file), file);
   }
+});
+
+test('perfect tests and development coverage cannot compensate for a production failure', () => {
+  const records = [
+    { file: 'lib/core/read.js', lf: 100, lh: 60, brf: 100, brh: 60, fnf: 100, fnh: 60 },
+    { file: 'tests/example.test.js', lf: 1000, lh: 1000, brf: 1000, brh: 1000, fnf: 1000, fnh: 1000 },
+    { file: 'benchmarks/evaluation/run.js', lf: 500, lh: 500, brf: 500, brh: 500, fnf: 500, fnh: 500 }
+  ];
+  const result = evaluate(records, HEALTHY, { shipped: ['lib/core/read.js'] });
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.aggregate, { lines: 60, branches: 60, functions: 60 });
+  assert.deepEqual(result.tests.aggregate, { lines: 100, branches: 100, functions: 100 });
+  assert.equal(result.skipped, 1);
+});
+
+test('the gate fails when a required module lacks a production record, even with a healthy average', () => {
+  const records = parseLcov('SF:index.js\nLF:100\nLH:100\nend_of_record\nSF:lib/core/map.js\nLF:0\nLH:0\nend_of_record');
+  const report = evaluate(records, LIMITS, { shipped: ['index.js', 'lib/core/map.js', 'lib/core/read.js'],
+    required: ['lib/core/map.js', 'lib/core/read.js', 'lib/providers/deepseek.js'] });
+  assert.equal(report.aggregate.lines, 100);
+  assert.equal(report.ok, false);
+  assert.deepEqual(report.failures, [
+    'LCOV 未记录运行时文件 lib/core/map.js',
+    'LCOV 未记录运行时文件 lib/core/read.js',
+    '候选包缺少运行时文件 lib/providers/deepseek.js'
+  ]);
+});
+
+test('the gate recognizes absolute records under the repository and excludes external copies', () => {
+  const parent = path.join(__dirname, 'sample-coverage-root');
+  const required = ['lib/core/read.js'];
+  const data = (file) => ({ file, lf: 50, lh: 50, brf: 0, brh: 0, fnf: 0, fnh: 0 });
+  const records = [data(path.join(parent, required[0])), data(path.join(parent, '../copy', required[0]))];
+  const seen = evaluate(records, LIMITS, { shipped: required, required, root: parent });
+  assert.equal(seen.ok, true);
+  assert.deepEqual(seen.files.map(file => file.file), required);
+  assert.equal(seen.skipped, 1);
+  const missing = evaluate(records.slice(1), LIMITS, { shipped: required, required, root: parent });
+  assert.equal(missing.ok, false);
+  assert.ok(missing.failures.includes('LCOV 未记录运行时文件 lib/core/read.js'));
 });

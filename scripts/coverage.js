@@ -29,7 +29,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { execSync, spawnSync } = require('node:child_process');
 
 const ROOT = path.join(__dirname, '..');
 const LCOV = path.join(ROOT, 'coverage', 'lcov.info');
@@ -45,12 +45,34 @@ const LIMITS = { lines: 86, branches: 83, functions: 88, fileLines: 40 };
 // 一个 6 行文件的 66% 说明不了任何事。总量门槛仍然覆盖它们。
 const MIN_FILE_LINES = 10;
 
-/** package.json 的 files 里以 `!` 开头的条目 = 不随包发布的维护者脚本，不计入覆盖率分母。 */
-function MAINTAINER_SCRIPTS() {
-  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  return (pkg.files || [])
-    .filter(function (f) { return typeof f === 'string' && f.charAt(0) === '!'; })
-    .map(function (f) { return f.slice(1); });
+const JAVASCRIPT = /\.(?:js|cjs|mjs)$/;
+const RUNTIME_DIRS = ['lib/core', 'lib/hosts', 'lib/providers', 'lib/composition'];
+
+function packInventory(root = ROOT) {
+  const json = execSync('npm pack --dry-run --json --ignore-scripts --offline', {
+    cwd: root, encoding: 'utf8', timeout: 30000
+  });
+  const [pack] = JSON.parse(json);
+  if (!pack || !Array.isArray(pack.files) || !pack.files.length) {
+    throw new Error('npm pack 未返回候选包清单');
+  }
+  return pack;
+}
+
+function repoPath(file, root = ROOT) {
+  const relative = path.relative(root, path.resolve(root, file)).replace(/\\/g, '/');
+  return relative && relative !== '..' && !relative.startsWith('../') && !path.isAbsolute(relative) ? relative : null;
+}
+
+function requiredRuntimeFiles(root = ROOT) {
+  function scan(directory) {
+    return fs.readdirSync(path.join(root, directory), { withFileTypes: true }).flatMap(entry => {
+      const file = directory + '/' + entry.name;
+      if (entry.isDirectory()) return scan(file);
+      return JAVASCRIPT.test(entry.name) ? [file] : [];
+    });
+  }
+  return ['index.js', 'scripts/deepread.js', ...RUNTIME_DIRS.flatMap(scan)].sort();
 }
 
 function pct(hit, total) {
@@ -107,19 +129,10 @@ function parseLcov(text) {
   return records;
 }
 
-/** 逐条比对门槛。返回结构化结果，CLI 与测试共用同一份判定，避免两处逻辑漂移。 */
-function evaluate(records, limits, excludes) {
-  // 分母 = 「会随包发布的代码」。package.json 的 files 里用 `!` 排除的维护者脚本
-  // （release / coverage / model-canary / e2e-dsh）不计入：它们只是 CLI 外壳，
-  // 真逻辑被抽成纯函数由单测覆盖，端到端部分由各自 workflow 跑。
-  // 这样「排除」和「发布」是同一张清单：新加一个不问世的脚本必须显式排除，
-  // 忘了排除就会被算进分母，覆盖率自然掉下来——比另写一份白名单难作弊。
-  const skip = new Set((excludes || []).map(function (p) { return p.replace(/\\/g, '/').replace(/^\.\//, ''); }));
-  const counted = records.filter(function (r) { return !skip.has(r.file); });
-  const skipped = records.length - counted.length;
+function summarize(records) {
   const agg = { lf: 0, lh: 0, brf: 0, brh: 0, fnf: 0, fnh: 0 };
   const files = [];
-  for (const r of counted) {
+  for (const r of records) {
     agg.lf += r.lf;
     agg.lh += r.lh;
     agg.brf += r.brf;
@@ -138,7 +151,30 @@ function evaluate(records, limits, excludes) {
     branches: pct(agg.brh, agg.brf),
     functions: pct(agg.fnh, agg.fnf)
   };
+  files.sort(function (a, b) { return a.lines - b.lines; });
+  return { aggregate, files, aggregate_raw: agg };
+}
+
+/** 生产分母来自实际制品清单。测试与开发代码只作独立报告。 */
+function evaluate(records, limits, { shipped, required = [], root = ROOT } = {}) {
+  const packaged = new Set((shipped ?? records.map(r => r.file)).map(file => repoPath(file, root)));
+  const productionRecords = [], testRecords = [];
+  for (const r of records) {
+    const file = repoPath(r.file, root);
+    if (file?.startsWith('tests/')) testRecords.push({ ...r, file });
+    else if (file && packaged.has(file)) productionRecords.push({ ...r, file });
+  }
+  const production = summarize(productionRecords);
+  const tests = summarize(testRecords);
+  const { aggregate, files } = production;
+  const skipped = records.length - productionRecords.length - testRecords.length;
   const failures = [];
+  if (!production.aggregate_raw.lf) failures.push('LCOV 没有可计量的随包生产代码');
+  const measured = new Set(productionRecords.filter(r => r.lf > 0).map(r => r.file));
+  for (const file of required) {
+    if (!packaged.has(file)) failures.push('候选包缺少运行时文件 ' + file);
+    else if (!measured.has(file)) failures.push('LCOV 未记录运行时文件 ' + file);
+  }
   if (aggregate.lines < limits.lines) {
     failures.push('总行覆盖 ' + aggregate.lines.toFixed(2) + '% < 门槛 ' + limits.lines + '%');
   }
@@ -153,8 +189,7 @@ function evaluate(records, limits, excludes) {
       failures.push(f.file + ' 行覆盖 ' + f.lines.toFixed(1) + '% < 单文件下限 ' + limits.fileLines + '%');
     }
   }
-  files.sort(function (a, b) { return a.lines - b.lines; });
-  return { ok: failures.length === 0, aggregate, files, failures, skipped: skipped, aggregate_raw: agg };
+  return { ok: failures.length === 0, ...production, tests, failures, skipped };
 }
 
 function die(message) {
@@ -172,6 +207,10 @@ function runSuite(extraArgs) {
   const args = [
     '--test',
     '--experimental-test-coverage',
+    '--test-coverage-include=**/*.js',
+    '--test-coverage-include=**/*.cjs',
+    '--test-coverage-include=**/*.mjs',
+    '--test-coverage-exclude=**/node_modules/**',
     // 两个 reporter 必须都显式声明：只写 lcov 的话 spec 输出会被替换掉，
     // CI 上看不到是哪个用例红了，只剩一个退出码。
     '--test-reporter=spec', '--test-reporter-destination=stdout',
@@ -195,16 +234,23 @@ function main() {
   }
   const records = parseLcov(fs.readFileSync(LCOV, 'utf8'));
   if (!records.length) die('lcov 里没有任何记录，测试可能一个源文件都没加载。');
-  const excludes = MAINTAINER_SCRIPTS();
-  const report = evaluate(records, LIMITS, excludes);
-  const a = report.aggregate;
-  console.log('');
-  console.log('覆盖率（' + (records.length - report.skipped) + ' 个文件）：行 ' + a.lines.toFixed(2) + '%' +
-    ' / 分支 ' + a.branches.toFixed(2) + '%' +
-    ' / 函数 ' + a.functions.toFixed(2) + '%');
-  if (excludes.length) {
-    console.log('不计入（按 package.json files 的 ! 条目，共 ' + report.skipped + ' 个）：' + excludes.join(', '));
+  let report;
+  try {
+    const shipped = packInventory().files.map(entry => entry.path).filter(file => JAVASCRIPT.test(file));
+    report = evaluate(records, LIMITS, { shipped, required: requiredRuntimeFiles() });
+  } catch (error) {
+    die('无法核对候选包与 LCOV：' + error.message);
   }
+  console.log('');
+  function printGroup(label, group) {
+    const { aggregate, aggregate_raw, files } = group;
+    const fields = [['行', 'lines', 'lf'], ['分支', 'branches', 'brf'], ['函数', 'functions', 'fnf']];
+    console.log(label + '（' + files.length + ' 个文件） ' +
+      fields.map(([name, key, total]) => name + ' ' + (aggregate_raw[total] ? aggregate[key].toFixed(2) + '%' : '无记录')).join(' / '));
+  }
+  printGroup('生产覆盖率', report);
+  printGroup('测试覆盖率', report.tests);
+  console.log('未计入生产或测试分组的 LCOV 记录 ' + report.skipped + ' 条');
   console.log('门槛：行 ' + LIMITS.lines + '% / 分支 ' + LIMITS.branches + '% / 函数 ' +
     LIMITS.functions + '% / 单文件行 ' + LIMITS.fileLines + '%');
   // 只把最低的 5 个列出来：这是债务可见性，不是失败判据。
@@ -221,9 +267,9 @@ function main() {
       '新增代码请补测试；确属 CLI 交互路径的，在 CONTRIBUTING.md 说明原因后调低单文件下限。');
     process.exit(1);
   }
-  console.log('Coverage OK: 门槛内（行 ' + a.lines.toFixed(2) + '%）');
+  console.log('Coverage OK: 门槛内（行 ' + report.aggregate.lines.toFixed(2) + '%）');
 }
 
-module.exports = { parseLcov, evaluate, MAINTAINER_SCRIPTS, LIMITS, MIN_FILE_LINES };
+module.exports = { parseLcov, evaluate, packInventory, requiredRuntimeFiles, LIMITS, MIN_FILE_LINES };
 
 if (require.main === module) main();
