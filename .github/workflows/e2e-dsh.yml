@@ -14,11 +14,12 @@ on:
   workflow_dispatch:
     inputs:
       suite:
-        description: 'legacy 装配检查或 v1 三组合候选验收'
+        description: 'legacy 装配 / v1 三组合 / corpus 固定语料（48 份，使用固定模型，产生 API 费用）'
         type: choice
         options:
           - legacy
           - v1
+          - corpus
         default: legacy
       model:
         description: '模型 id（留空用仓库变量/默认 deepseek-v4-pro）'
@@ -121,3 +122,36 @@ jobs:
           path: e2e-artifacts/live-smoke/
           if-no-files-found: warn
           retention-days: 14
+
+  quality:
+    if: inputs.suite == 'corpus'
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [baseline, managed, direct]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Install the same DSH runtime for all samples
+        run: |
+          npm install --global pnpm@11
+          npm install --global @deepseek-ai/dsh@0.2.2-rc.5
+      - name: Read only the public benchmark inputs
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          DEEPREAD_PUBLIC_CORPUS: 3ecc30eab2dbb43016f2274bdfee327e986f6a0cecbc8eacee4d303bc79691fb
+        run: node benchmarks/evaluation/live-quality.cjs "${{ matrix.mode }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: quality-${{ matrix.mode }}
+          path: e2e-artifacts/quality/${{ matrix.mode }}/*.json
+          if-no-files-found: warn
+          retention-days: 7
