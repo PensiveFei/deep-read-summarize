@@ -42,6 +42,17 @@ test('offline review masks metadata, preserves content, escapes HTML and balance
   assert.equal(prepare([mock('direct')], corpus, digest).rows.length, 16);
 });
 
+test('review hides serialized headers after notices while retaining the hash of the raw delivery', () => {
+  const run = mock('direct');
+  const note = '---\ntitle: "Test"\ncreated: 2026-01-01\nstatus: 已完成\n---\n# Test\n原文\n*笔记整理于 2026-01-01*';
+  const raw = '> **质量提示**\n> issues\n\n> 来源状态：完整\n\n' + JSON.stringify(note).slice(1);
+  run.results[first.id].note = raw;
+  const row = prepare([run], corpus, digest).rows[0];
+  assert.equal(row.text, '# Test\n原文');
+  assert.equal(row.hash, sha(raw));
+  assert.throws(() => body(raw.slice(0, -1)), /Unmasked/);
+});
+
 test('review scoring ignores drafts, binds hashes and resolves the original randomized order', t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'review-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));

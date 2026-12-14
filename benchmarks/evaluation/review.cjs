@@ -7,15 +7,19 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash, randomInt } = require('node:crypto');
 const { loadCorpus, buildReport } = require('../quality/score');
+const { decodeSerializedDraft } = require('../../lib/core/note');
 const sha = s => createHash('sha256').update(s).digest('hex');
 const read = f => JSON.parse(fs.readFileSync(f, 'utf8'));
 
 function body(note) {
-  // Either order occurs in archived notes. Keep the substantive text intact.
-  const content = note.replace(/\r\n?/g, '\n').replace(/^\s*---[ \t]*\n[\s\S]*?\n---[ \t]*\n/, '').trim()
-    .replace(/^(?:(?:> \*\*质量提示[^\n]*\n(?:>[^\n]*\n)*|> 来源(?:状态|限制|范围)[^\n]*\n)\s*)+/, '')
+  // Only normalize the view. Hash and score the original delivery, even
+  // when a failed generation serialized the entire template on one line.
+  const header = /^\s*---[ \t]*\n[\s\S]*?\n---[ \t]*\n/;
+  const unmasked = note.replace(/\r\n?/g, '\n').replace(header, '').trim()
+    .replace(/^(?:(?:> \*\*质量提示[^\n]*\n(?:>[^\n]*\n)*|> 来源(?:状态|限制|范围)[^\n]*\n)\s*)+/, '');
+  const content = decodeSerializedDraft(unmasked).replace(header, '')
     .replace(/^\*笔记整理于 [\d-]+\*\s*$/m, '').trim();
-  assert(content && !/^(?:> \*\*质量提示|> 来源状态：|status: 待核验)/m.test(content), 'Unmasked note header');
+  assert(content && !/^(?:> \*\*质量提示|> 来源状态：|status: 待核验|"?---\\ntitle:)/m.test(content), 'Unmasked note header');
   return content;
 }
 
