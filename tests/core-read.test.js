@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { read } = require('../lib/core/read');
+const { decodeSerializedDraft } = require('../lib/core/note');
 const replay = require('./fixtures/f03/replay.cjs');
 
 const SOURCE_SHA256 = 'e262ea1f470478134fc6268395ed10802837f490465f452e4c4eed96000a8234';
@@ -178,6 +179,33 @@ test('budgeted verification splits source ranges and reviews the whole draft in 
   assert.deepEqual(checks.map(call => call.callId), ['verify-1', 'verify-2']);
   for (const call of checks) assert.match(call.messages[1].content, /## 4\. 引用/);
   assert.deepEqual(checks.flatMap(sourceBlocks).map(({ chunkId }) => chunkId), ['1', '2']);
+});
+
+test('serialized templates are decoded once before ordinary source and citation checks', async () => {
+  for (const [start, citationLine] of [[0, 1], [1, 1], [1, 2]]) {
+    const f = await setup({
+      generate(call, _, next) {
+        if (call.phase !== 'reduce') return next();
+        const draft = draftFrom(call, { citationLine, suffix: 'C:\\notes\\new.txt' });
+        return textReply(JSON.stringify(draft).slice(start));
+      }
+    });
+    const result = await f.read();
+    assert.ok(result.note.includes('C:\\notes\\new.txt'));
+    assert.equal(result.qualityPassed, citationLine === 1);
+    assert.equal(result.citationVerification, citationLine === 1 ? 'verified' : 'mismatch');
+  }
+});
+
+test('ordinary, mixed, malformed and nested text is never partially unescaped', () => {
+  const plain = '---\ntitle: "Test"\n---\n# Test\nliteral \\n in text';
+  const json = JSON.stringify(plain);
+  assert.equal(decodeSerializedDraft(json), plain);
+  for (const raw of [plain, json.slice(1, -1), json + '\nextra', JSON.stringify(json),
+    JSON.stringify('---\ntitle: "Test"\n---\nno heading'), json.replace('Test', '\\x'),
+    json.replace('Test', '\\u0054est'), JSON.stringify('# Test\nHello')]) {
+    assert.equal(decodeSerializedDraft(raw), raw);
+  }
 });
 
 test('a plausible review cannot pass a wrong physical locator or a fabricated chunk excerpt', async () => {
