@@ -192,7 +192,7 @@ test('serialized templates are decoded once before ordinary source and citation 
     });
     const result = await f.read();
     assert.ok(result.note.includes('C:\\notes\\new.txt'));
-    assert.equal(result.qualityPassed, citationLine === 1);
+    assert.equal(result.qualityPassed, citationLine === 1, result.issues.join('\n'));
     assert.equal(result.citationVerification, citationLine === 1 ? 'verified' : 'mismatch');
   }
 });
@@ -228,6 +228,27 @@ test('a plausible review cannot pass a wrong physical locator or a fabricated ch
   assert.deepEqual(result.citations[0].location, { startLine: 2, endLine: 2 });
   assert.match(result.issues.join('\n'), /摘录与原文不符/);
   assert.match(result.note, /质量提示/);
+});
+
+test('source excerpts cannot bridge physical lines or leak rejected model text into the note', async () => {
+  const a = replay.LINES[0], b = replay.LINES[2].slice(0, 10);
+  for (const [excerpt, reason] of [
+    [a + ' ' + b, '连续原文'], [a + '\n' + b, '摘录含换行'], ['1: ' + a, '行号'],
+    ['“' + a + '”', '外层引号'], ['REJECTED-SENTINEL…', '省略号'], [b, null]
+  ]) {
+    const f = await setup({ options: { maxChunks: 1, contextBudget: false }, generate(call, _, next) {
+      if (call.phase !== 'verify') return next();
+      const value = reviewFrom(call);
+      assert.ok(value.chunkChecks[0].endLine >= 3);
+      value.chunkChecks[0].sourceExcerpt = excerpt;
+      return { status: 'completed', output: { kind: 'json', value }, ...observation };
+    } });
+    const result = await f.read();
+    assert.equal(result.citationVerification, 'verified');
+    assert.equal(result.qualityPassed, reason === null, result.issues.join('\n'));
+    if (reason) assert.ok(result.issues.some(issue => issue.includes(reason)));
+    assert.doesNotMatch(result.note, /REJECTED-SENTINEL/);
+  }
 });
 
 test('QC errors and missing evidence keep the draft and fail the appropriate quality gates', async t => {
