@@ -26,6 +26,19 @@ function example(item) {
     startLine: ref.line, endLine: ref.line, verified: true }] }, timings: { total: 42 } };
 }
 
+test('a perfect quote rate distinguishes notes with no parsed quotes from missing results', () => {
+  const { corpus, digest } = bench.loadCorpus();
+  const [a, b] = corpus.cases;
+  const empty = { note: '# Example\n## 4. 引用\n无直接引文。' };
+  const mixed = bench.buildReport(corpus, digest, { [a.id]: example(a), [b.id]: empty }, {});
+  assert.equal(mixed.completedCases, 2);
+  assert.deepEqual(mixed.citations, { verified: 1, total: 1, rate: 1, casesWithCitations: 1, noCitationCaseIds: [b.id] });
+  const none = bench.buildReport(corpus, digest, { [b.id]: empty }, {});
+  assert.equal(none.citations.rate, null);
+  assert.equal(none.citations.casesWithCitations, 0);
+  assert.deepEqual(none.citations.noCitationCaseIds, [b.id]);
+});
+
 test('scoring verifies exact quote ranges but does not guess semantic coverage', () => {
   const item = bench.loadCorpus().corpus.cases[0], result = example(item);
   const pending = bench.scoreCase(item, result, { reviewerType: 'pending' });

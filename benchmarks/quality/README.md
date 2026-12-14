@@ -33,6 +33,8 @@ node benchmarks/quality/prepare.js --out /path/to/empty-run
 
 不要把密钥、私人路径或原始私人文档提交到仓库。重复两版时使用同一来源、模型及生成设置，尽可能在同样宿主和负载下运行；耗时受网络、缓存与系统负载影响，建议多次测量。样本仍然可能触发模型或第三方 API 费用。
 
+引文通过率只统计可解析的引文。报告中的 `citations.casesWithCitations` 是至少提取到一条引文的笔记数，`citations.noCitationCaseIds` 列出已交付但未提取到引文的样本。未交付的样本单独标为 `missing_result`。请同时报告引文通过率与可计引文的样本数。
+
 ## 人工复核
 
 对照 `cases.json` 和实际生成的笔记，逐个填写 `reviews/<id>.json`：
