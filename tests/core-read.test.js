@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { read } = require('../lib/core/read');
-const { decodeSerializedDraft } = require('../lib/core/note');
+const { decodeSerializedDraft, unwrapRuledDraft } = require('../lib/core/note');
 const replay = require('./fixtures/f03/replay.cjs');
 
 const SOURCE_SHA256 = 'e262ea1f470478134fc6268395ed10802837f490465f452e4c4eed96000a8234';
@@ -332,6 +332,26 @@ test('a formatted review quote must agree with the note, physical row and origin
       assert.equal(result.citationVerification === 'verified', mode === 'same');
       if (mode === 'same') assert.equal(result.evidence.citationEvidence[0].quote, replay.QUOTE);
     });
+  }
+});
+
+test('a rule before a complete Markdown fence never bypasses draft validation', async () => {
+  const fence = '\x60'.repeat(3);
+  for (const citationLine of [1, 2]) {
+    const f = await setup({ model: { contextWindow: 8192 }, generate(call, _, next) {
+      if (call.phase !== 'reduce') return next();
+      const draft = draftFrom(call, { citationLine }).trimEnd();
+      const wrapped = '---\n\n' + fence + 'markdown\n' + draft + '\n' + fence;
+      assert.equal(unwrapRuledDraft(wrapped), draft);
+      assert.equal(unwrapRuledDraft(wrapped.replace(/\n/g, '\r\n')).replace(/\r\n/g, '\n'), draft);
+      for (const raw of [wrapped.slice(0, -3), wrapped + '\nextra', wrapped + '\n' + wrapped,
+        wrapped.replace('markdown', 'js'), wrapped.replace('---\n\n', '---\nkey: value\n'),
+        wrapped.replace('markdown\n---', 'markdown\n# Body')]) assert.equal(unwrapRuledDraft(raw), raw);
+      return textReply(wrapped);
+    } });
+    const result = await f.read();
+    assert.equal(result.qualityPassed, citationLine === 1, result.issues.join('\n'));
+    assert.equal(result.citationVerification, citationLine === 1 ? 'verified' : 'mismatch');
   }
 });
 
