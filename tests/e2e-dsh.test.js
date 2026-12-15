@@ -188,6 +188,49 @@ function dshEvidence(t, result, { omit, diskNote = result.note, toolArgs, reques
     provider: 'dsh-managed', model: 'parent-model', parentModel: 'parent-model' };
 }
 
+test('Desktop journal verifies delivery only, without inferring GUI consent or printing private content', async t => {
+  const { verifyDesktop } = require('../benchmarks/evaluation/desktop.cjs');
+  const result = await coreResult();
+  const { work, sessions } = dshEvidence(t, result);
+  const file = path.join(sessions, 'project', sessionId, 'session.v4.jsonl');
+  const input = path.join(work, 'input.md');
+  fs.copyFileSync(SOURCE, input);
+  const proof = verifyDesktop(work, file);
+  assert.equal(proof.deliveryVerified, true);
+  assert.equal(proof.guiAuthorization, 'pending');
+  assert.equal(proof.hostVersion, 'pending');
+  assert.equal(proof.installedPackage, 'pending');
+  assert.equal(proof.noteSha256, hashSourceBytes(Buffer.from(result.note)));
+  assert.ok(!JSON.stringify(proof).includes(sessionId));
+  assert.ok(!JSON.stringify(proof).includes(work));
+  const original = fs.readFileSync(file, 'utf8').trim().split('\n').map(s => JSON.parse(s));
+  const mutate = change => {
+    const rows = structuredClone(original);
+    change(rows);
+    fs.writeFileSync(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+  };
+  mutate(rows => rows[6].data.meta.lines.pop());
+  assert.throws(() => verifyDesktop(work, file), /incomplete_readback/);
+  mutate(rows => { rows[4].data.message.isError = true; });
+  assert.throws(() => verifyDesktop(work, file), /failed_or_missing_write/);
+  mutate(rows => rows.push(rows[2]));
+  assert.throws(() => verifyDesktop(work, file), /failed_or_missing_deep_read/);
+  mutate(rows => rows.splice(1, 0, ...rows.splice(5, 2)));
+  assert.throws(() => verifyDesktop(work, file), /out_of_order/);
+  mutate(rows => { rows[0].id = 'session-other'; });
+  assert.throws(() => verifyDesktop(work, file), /wrong_session/);
+  mutate(rows => { rows[3].data.callId = rows[1].data.callId; });
+  assert.throws(() => verifyDesktop(work, file), /bad_call_id/);
+  mutate(rows => { rows[2].data.message.content[0].text = rows[2].data.message.content[0].text.replace('dsh-managed', 'deepseek'); });
+  assert.throws(() => verifyDesktop(work, file), /wrong_route/);
+  mutate(() => {});
+  fs.appendFileSync(input, 'extra');
+  assert.throws(() => verifyDesktop(work, file), /wrong_fixture/);
+  fs.copyFileSync(SOURCE, input);
+  fs.appendFileSync(path.join(work, 'output', 'note.md'), 'extra');
+  assert.throws(() => verifyDesktop(work, file), /wrong_delivery/);
+});
+
 test('v1 DSH binds the Core note to a completed parent tool, write and read in the same session', async t => {
   const result = await coreResult();
   const input = dshEvidence(t, result, { diskNote: result.note.replace(/\n/g, '\r\n') + '\r\n' });
