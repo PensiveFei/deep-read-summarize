@@ -53,6 +53,15 @@ test('review hides serialized headers after notices while retaining the hash of 
   assert.throws(() => body(raw.slice(0, -1)), /Unmasked/);
 });
 
+test('a leading rule cannot expose a fenced note header, warnings or creation date in a blind comparison', () => {
+  const fence = '\x60'.repeat(3);
+  const raw = ['---', '', fence + 'markdown', '---', '', '> **质量提示**', '> issues', '',
+    '> 来源状态：完整', '', 'title: "Test"', 'status: 已完成', 'created: 2026-01-01', '---', '# Test',
+    '原文', '*笔记整理于 2026-01-01*', fence].join('\n');
+  assert.equal(body(raw), '# Test\n原文');
+  assert.throws(() => body(raw.slice(0, -3)), /Unmasked/);
+});
+
 test('review scoring ignores drafts, binds hashes and resolves the original randomized order', t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'review-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));

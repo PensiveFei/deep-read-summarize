@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash, randomInt } = require('node:crypto');
 const { loadCorpus, buildReport } = require('../quality/score');
-const { decodeSerializedDraft } = require('../../lib/core/note');
+const { decodeSerializedDraft, unwrapRuledDraft } = require('../../lib/core/note');
 const sha = s => createHash('sha256').update(s).digest('hex');
 const read = f => JSON.parse(fs.readFileSync(f, 'utf8'));
 
@@ -15,11 +15,14 @@ function body(note) {
   // Only normalize the view. Hash and score the original delivery, even
   // when a failed generation serialized the entire template on one line.
   const header = /^\s*---[ \t]*\n[\s\S]*?\n---[ \t]*\n/;
-  const unmasked = note.replace(/\r\n?/g, '\n').replace(header, '').trim()
-    .replace(/^(?:(?:> \*\*质量提示[^\n]*\n(?:>[^\n]*\n)*|> 来源(?:状态|限制|范围)[^\n]*\n)\s*)+/, '');
+  const notices = /^(?:(?:> \*\*质量提示[^\n]*\n(?:>[^\n]*\n)*|> 来源(?:状态|限制|范围)[^\n]*\n)\s*)+/;
+  // Older deliveries inserted notices just inside the first fenced YAML
+  // delimiter. Unwrap before deciding which two delimiters bound metadata.
+  const view = unwrapRuledDraft(note.replace(/\r\n?/g, '\n'));
+  const unmasked = view.replace(header, '').trim().replace(notices, '');
   const content = decodeSerializedDraft(unmasked).replace(header, '')
     .replace(/^\*笔记整理于 [\d-]+\*\s*$/m, '').trim();
-  assert(content && !/^(?:> \*\*质量提示|> 来源状态：|status: 待核验|"?---\\ntitle:)/m.test(content), 'Unmasked note header');
+  assert(content && !/^(?:> \*\*质量提示|> 来源状态：|status: (?:待核验|已完成)|"?---\\ntitle:)/m.test(content), 'Unmasked note header');
   return content;
 }
 
