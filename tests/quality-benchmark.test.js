@@ -26,6 +26,19 @@ function example(item) {
     startLine: ref.line, endLine: ref.line, verified: true }] }, timings: { total: 42 } };
 }
 
+test('a perfect quote rate distinguishes notes with no parsed quotes from missing results', () => {
+  const { corpus, digest } = bench.loadCorpus();
+  const [a, b] = corpus.cases;
+  const empty = { note: '# Example\n## 4. 引用\n无直接引文。' };
+  const mixed = bench.buildReport(corpus, digest, { [a.id]: example(a), [b.id]: empty }, {});
+  assert.equal(mixed.completedCases, 2);
+  assert.deepEqual(mixed.citations, { verified: 1, total: 1, rate: 1, casesWithCitations: 1, noCitationCaseIds: [b.id] });
+  const none = bench.buildReport(corpus, digest, { [b.id]: empty }, {});
+  assert.equal(none.citations.rate, null);
+  assert.equal(none.citations.casesWithCitations, 0);
+  assert.deepEqual(none.citations.noCitationCaseIds, [b.id]);
+});
+
 test('scoring verifies exact quote ranges but does not guess semantic coverage', () => {
   const item = bench.loadCorpus().corpus.cases[0], result = example(item);
   const pending = bench.scoreCase(item, result, { reviewerType: 'pending' });
@@ -42,6 +55,27 @@ test('scoring verifies exact quote ranges but does not guess semantic coverage',
   assert.equal(bench.scoreCase(item, result, review).citations.mismatch, 1);
   result.note = result.note.replace('## 4. 引用', '## 4. 引用\n没有逐字引用。').replace('“' + item.quotes[0].text + '”', '');
   assert.equal(bench.scoreCase(item, result, review).citations.total, 0);
+});
+
+test('scoring checks the line locations stated in the note', () => {
+  const quote = 'A fox crossed the meadow.';
+  const item = {
+    id: 'web-s99',
+    source: [quote, 'A heron stood by the pond.'],
+    quotes: [{ text: quote, line: 1 }]
+  };
+  const result = example(item);
+  const wrongLine = result.note + '（原文第 2 行）';
+  const correctLine = result.note + '（原文第 1 行）';
+  const repeatedQuote = correctLine + '\n“' + quote + '”（原文第 2 行）';
+  const mismatch = { total: 1, verified: 0, mismatch: 1, unverified: 0 };
+
+  assert.deepEqual(bench.scoreCase(item, { ...result, note: wrongLine }).citations, mismatch);
+  assert.deepEqual(bench.scoreCase(item, { ...result, note: correctLine }).citations,
+    { total: 1, verified: 1, mismatch: 0, unverified: 0 });
+  assert.deepEqual(bench.scoreCase(item, { ...result, note: repeatedQuote }).citations, mismatch);
+  assert.deepEqual(bench.scoreCase(item, { note: correctLine }).citations,
+    { total: 1, verified: 0, mismatch: 0, unverified: 1 });
 });
 
 test('reports only compare matching reviewed examples and matching model settings', () => {

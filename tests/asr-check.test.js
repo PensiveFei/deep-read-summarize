@@ -6,6 +6,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const { test } = require('node:test');
 
 const { parseMetrics, judge } = require('../scripts/asr-check');
@@ -69,6 +70,64 @@ test('judge fails when metrics are missing or the transcript is empty', () => {
   assert.equal(report.ok, false);
   assert.ok(report.failures.some((f) => f.includes('输出文件为空')), report.failures.join('; '));
   assert.ok(report.failures.some((f) => f.includes('metrics')), report.failures.join('; '));
+});
+
+test('judge rejects a cached transcript whose bytes differ', () => {
+  const report = judge([
+    { name: '缓存命中', status: 0, stdout: '[transcribe] metrics {"cacheHit":true}', outBytes: 5,
+      expectCacheHit: true, identical: false }
+  ]);
+  assert.equal(report.ok, false);
+  assert.deepStrictEqual(report.failures, ['缓存命中：两次输出内容不一致']);
+});
+
+test('the ASR check exits 1 for equal-length transcripts with different bytes', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'drs-asr-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const speech = path.join(dir, 'speech.wav');
+  const preload = path.join(dir, 'mock-transcribe.cjs');
+  const script = path.join(__dirname, '../scripts/asr-check.js');
+  fs.writeFileSync(speech, '');
+  fs.writeFileSync(preload, `
+    const fs = require('node:fs');
+    const path = require('node:path');
+    require('node:child_process').spawnSync = (command, args) => {
+      if (command === 'ffmpeg') return { status: 1 };
+      const audio = args[args.indexOf('--audio') + 1];
+      if (path.basename(audio) === 'silence-10s.wav') return { status: 3, stderr: '转写结果为空（0 字节）' };
+      const cacheHit = !args.includes('--refresh-cache');
+      const bytes = cacheHit ? process.env.DRS_TEST_ASR_CACHED_BYTES : process.env.DRS_TEST_ASR_FRESH_BYTES;
+      fs.writeFileSync(args[args.indexOf('--out') + 1], Buffer.from(bytes, 'hex'));
+      return { status: 0, stdout: '[transcribe] metrics ' + JSON.stringify({ cacheHit }) };
+    };
+  `);
+
+  function run(fresh, cached) {
+    const result = spawnSync(process.execPath, ['--require', preload, script, '--speech', speech], {
+      encoding: 'utf8',
+      env: { ...process.env, TMPDIR: dir, TMP: dir, TEMP: dir,
+        DRS_TEST_ASR_FRESH_BYTES: fresh.toString('hex'), DRS_TEST_ASR_CACHED_BYTES: cached.toString('hex') }
+    });
+    assert.ifError(result.error);
+    return result;
+  }
+
+  const fresh = Buffer.from('alpha');
+  const success = run(fresh, fresh);
+  assert.equal(success.status, 0, success.stdout + success.stderr);
+  assert.match(success.stdout, /ASR OK/);
+
+  for (const [original, cached] of [
+    [fresh, Buffer.from('omega')],
+    [Buffer.from([0x61, 0x80]), Buffer.from([0x61, 0x81])]
+  ]) {
+    assert.equal(original.length, cached.length);
+    assert.notDeepStrictEqual(original, cached);
+    const failure = run(original, cached);
+    assert.equal(failure.status, 1, failure.stdout + failure.stderr);
+    assert.match(failure.stderr, /缓存命中：两次输出内容不一致/);
+    assert.doesNotMatch(failure.stdout, /ASR OK/);
+  }
 });
 
 test('the silence fixture writes a valid 10-second PCM header', () => {

@@ -93,6 +93,53 @@ When an identifiable note is extracted from a wrapper, the optional `draftContex
 
 </details>
 
+### Local text reading and the Node CLI
+
+Starting with 0.9.0, DSH and the Node CLI share DeepRead Core. The host handles file access, authorization, and delivery. The Model Provider handles model calls. Both hosts can use the same direct DeepSeek Provider, and DSH can switch between managed and direct reading. The shared path accepts one local UTF-8 `.txt`, `.md`, or `.markdown` file.
+
+| Host | Reading provider | How to enable |
+| --- | --- | --- |
+| DSH headless | DSH-managed model | Set `coreLocalText: true` in the trusted profile. |
+| DSH headless | Direct DeepSeek | Configure the model, official origin and allowed files in the trusted profile. |
+| Node CLI | Direct DeepSeek | Pass `--provider deepseek`. |
+
+The new DSH Desktop path is experimental. ChatGPT and Claude hosts and standalone OpenAI and Anthropic providers are outside this release. Use a DSH profile on the existing workflow for sources that require downloading, format parsing, or transcription.
+
+**Enable it in DSH.** Install the plugin in a test profile and apply one of the following overrides in the trusted profile. The default uses the existing workflow.
+
+```yaml
+- id: deep-read-summarize
+  config:
+    coreLocalText: true
+```
+
+This uses the DSH session's managed model. For direct DeepSeek use the following override and replace the example path with the file's canonical absolute path on the host. The profile authorizes each source explicitly and fixes the target to the official DeepSeek origin. Supply `DEEPSEEK_API_KEY` in the DSH process environment.
+
+```yaml
+- id: deep-read-summarize
+  config:
+    coreLocalText:
+      provider: deepseek
+      model: deepseek-flash
+      allowedOrigin: https://api.deepseek.com
+      allowedSources:
+        - /absolute/path/to/input.md
+```
+
+Both modes use `deep_read_summarize`. A completed Core result includes `contractVersion: 1`, `modelProvider`, and the note. When `delivery.status` is `returned`, the parent agent still needs to write the exact note to the suggested path and confirm the file. Check the tool's `error.code` for direct access or credential failures. To roll back, set `coreLocalText: false` and restart that profile. Later calls use the existing workflow and the plugin stops issuing direct requests.
+
+**Use the CLI.** Install the plugin in a separate directory using Node.js 18 or later. Supply `DEEPSEEK_API_KEY` through the startup environment. The `--provider deepseek` flag authorizes sending the selected file to the official DeepSeek origin.
+
+```bash
+npm install --no-save --ignore-scripts deep-read-summarize@0.9.0
+./node_modules/.bin/deepread --provider deepseek --format markdown ./input.md
+./node_modules/.bin/deepread --provider deepseek --format json --output ./note.json ./input.md
+```
+
+Use `node_modules/.bin/deepread.cmd` on Windows. Without `--output`, the result goes to stdout. Progress, errors, and save receipts go to stderr. The output directory must already exist. The default save mode requires hard links. On restricted filesystems, omit `--output` to use stdout. An existing file is preserved unless `--overwrite` authorizes an atomic replacement. Invalid arguments, runtime failures, and Ctrl+C give exit codes 2, 1, and 130. Exit code 0 confirms delivery. Check `qualityPassed` or the review notice in Markdown for the quality verdict.
+
+[Candidate verification and rollback](docs/RELEASE.md#core-v1-候选验收与回退)
+
 ## Quality and limitations
 
 The workflow normalizes chunk ranges, checks format and length, and has an independent review agent provide source and quotation evidence. The plugin tool also reads the acquired file in the host and checks its actual line count and the verbatim quotations extracted from section 4. An unreadable or changed source, or a quotation that does not match its line range, cannot pass verification. Results include `qualityPassed`, `qualityChecks`, `qualityEvidence`, and `citationVerification`.

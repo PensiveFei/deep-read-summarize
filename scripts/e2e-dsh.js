@@ -105,7 +105,10 @@ function newestNote(dir) {
   return found[0] ? found[0].file : null;
 }
 
-function verifySavedNote(stdout, sessionsDir, savedNote) {
+// An editor may convert CRLF or add a single trailing newline.
+const normalizeSavedNote = text => text.replace(/\r\n/g, '\n').replace(/\n$/, '');
+
+function verifySavedNote(stdout, sessionsDir, savedNote, { details = false } = {}) {
   const events = stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
   const session = events[0];
   const final = events[events.length - 1];
@@ -140,9 +143,7 @@ function verifySavedNote(stdout, sessionsDir, savedNote) {
   const lines = fs.readFileSync(logs[0], 'utf8').trimEnd().split('\n');
   const header = JSON.parse(lines[0]);
   if (header.type !== 'session' || header.id !== session.sessionId) throw new Error('持久化日志与主会话不符');
-  // 编辑器可能转换 CRLF 或补上文件末尾的一个换行。正文中的其他空白要保留。
-  const normalize = text => text.replace(/\r\n/g, '\n').replace(/\n$/, '');
-  const expected = normalize(savedNote);
+  const expected = normalizeSavedNote(savedNote);
   let returnedNote = false;
   for (const line of lines.slice(1)) {
     const event = JSON.parse(line);
@@ -154,14 +155,18 @@ function verifySavedNote(stdout, sessionsDir, savedNote) {
     const value = JSON.parse(message.content[0].text);
     if (value?.ok !== true || typeof value.note !== 'string' || !value.note.trim()) continue;
     returnedNote = true;
-    if (normalize(value.note) === expected) return message.toolCallId;
+    if (normalizeSavedNote(value.note) === expected) {
+      if (!details) return message.toolCallId;
+      return { callId: message.toolCallId, sessionId: session.sessionId, value,
+        events, journal: lines.slice(1).map(row => JSON.parse(row)) };
+    }
   }
   throw new Error(returnedNote ? '落盘正文与工具返回的 note 不一致' : '主会话缺少匹配调用的完整成功结果');
 }
 
-function packCandidate(directory) {
-  const packed = execSync('npm pack --json', {
-    cwd: ROOT, encoding: 'utf8', env: { ...process.env, npm_config_pack_destination: directory }
+function packCandidate(directory, { env = process.env, offline = false } = {}) {
+  const packed = execSync(offline ? 'npm pack --offline --ignore-scripts --json' : 'npm pack --json', {
+    cwd: ROOT, encoding: 'utf8', env: { ...env, npm_config_pack_destination: directory }
   });
   return path.join(directory, JSON.parse(packed)[0].filename);
 }
@@ -301,4 +306,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { PATCH, TASK, SOURCE, newestNote, verifySavedNote, packCandidate, plan, dshInvocation };
+module.exports = { PATCH, TASK, SOURCE, newestNote, verifySavedNote, normalizeSavedNote, packCandidate, plan, dshInvocation };

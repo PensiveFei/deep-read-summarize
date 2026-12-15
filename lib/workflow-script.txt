@@ -2,10 +2,6 @@
 // 3 波次：解析器获取分块 → 并行精读 → 成稿+质量校验
 // 特性：解析器插件化 / 失败纪律(fatal vs 降级) / 成本控制（maxChunks 强制，块数=子代理数）
 
-// YAML 双引号标量：JSON.stringify 的转义规则是 YAML double-quoted 风格的子集，
-// 标题/作者里出现引号时不会再截断 frontmatter（旧版是裸拼 "..."）。
-function yamlStr(v) { return JSON.stringify(v == null ? "" : String(v)); }
-
 function fatalWorkflowError(error) {
   return !!error && (error.fatal === true || error.name === "AbortError" || error.code === "ABORT_ERR" || error.code === "UNSUPPORTED_SCHEMA" ||
     /\[FATAL\]|\bUNSUPPORTED_SCHEMA\b/.test(String(error.message || error)));
@@ -332,9 +328,7 @@ const textSource = kind === "repo" ? "repository-files" : metadata.textSource ||
 // The host may later prove an exact match to a supplied local plain-text file.
 const sourceStatus = kind === "repo" || metadata.sourceStatus === "partial" || (kind === "video" && textSource === "desc") ? "partial" : "unknown";
 const sourceComplete = false; // compatibility field: true only after host proof
-const sourceNotice = sourceStatus !== "partial" ? "" : kind === "repo" ? "> 来源范围：本笔记选读同一次提交中的部分文件，仓库其他文件未核验。" : textSource === "desc"
-  ? "> 来源限制：本笔记仅依据视频简介生成，未取得完整字幕或逐字稿，不能代表完整视频内容的精读。"
-  : "> 来源状态：部分（获取过程报告存在缺口，本笔记仅依据已取得的内容）。";
+const sourceNotice = sourceStatus === "partial" ? __note.sourceNotices(textSource).partial : "";
 const citationLocation = kind === "repo" ? "仓库相对路径和原始行号" : kind === "blog" ? "文章小节或段落" : "页码/章节/段落";
 const sourceDetails = kind === "repo" ? { source: input, revision: metadata.revision || "" }
   : kind === "blog" ? { source: metadata.url || input, author: metadata.author || "", publishedAt: metadata.publishedAt || "" }
@@ -442,82 +436,19 @@ phase("汇总成稿");
 const draftStartedAt = Date.now();
 const todayDate = new Date();
 const today = todayDate.getFullYear() + "-" + ("0" + (todayDate.getMonth() + 1)).slice(-2) + "-" + ("0" + todayDate.getDate()).slice(-2);
-// 标题先折叠换行/制表与连续空白：否则会同时污染 .md 文件名和 frontmatter。
-const finalTitle = String(metadata.title || "").replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim() || "未命名内容";
-// Keep normal titles stable. Changed/long titles receive a deterministic suffix
-// so distinct unsafe titles do not collapse onto the same sanitized filename.
-function titleHash(value) {
-  let hash = 2166136261;
-  for (let i = 0; i < value.length; i++) { hash ^= value.charCodeAt(i); hash = Math.imul(hash, 16777619); }
-  return ("00000000" + (hash >>> 0).toString(16)).slice(-8);
-}
-function utf8Prefix(value, budget) {
-  let result = "", bytes = 0;
-  for (const character of value) {
-    const point = character.codePointAt(0);
-    const size = point <= 127 ? 1 : point <= 2047 ? 2 : point <= 65535 ? 3 : 4;
-    if (bytes + size > budget) break;
-    result += character; bytes += size;
-  }
-  return result;
-}
-let safeTitle = finalTitle.replace(/[\u0000-\u001f\u007f\\/:*?"<>|]/g, " ").replace(/\s+/g, " ").trim().replace(/[. ]+$/, "") || "未命名内容";
-if (/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(safeTitle)) safeTitle = "_" + safeTitle;
-if (safeTitle !== finalTitle || utf8Prefix(safeTitle, 197) !== safeTitle) {
-  safeTitle = (utf8Prefix(safeTitle, 188).replace(/[. ]+$/, "") || "未命名内容") + "-" + titleHash(finalTitle);
-}
-const mdPath = outputDir.replace(/[\\/]+$/, "") + "/" + safeTitle + ".md";
-
-const extraSections = fastMode ? [] : [
-  "", "## 5. 批判性分析（论证强处/弱处/可质疑之处）", "",
-  "## 6. 个人思考与应用（与已有知识联系、如何应用、行动要点）", "",
-  "## 7. 延伸阅读（相关主题/作者其他作品/参考文献）", ""
-];
-
-// frontmatter 按档位组装。obsidian 档保留历史键名，字符串安全转义。
-const fm = ["---"];
-if (fmProfile === "obsidian") {
-  fm.push('title: ' + yamlStr("《" + finalTitle + "》深度精读笔记"));
-  fm.push("aliases: [" + yamlStr(finalTitle) + "]");
-  fm.push("author: " + yamlStr(metadata.author));
-  fm.push("year: " + yamlStr(metadata.year));
-  fm.push("type: " + yamlStr(kind));
-  fm.push("url: " + yamlStr(metadata.url || input));
-  fm.push("tags: [" + yamlStr("精读") + ", " + yamlStr(kindNames[kind] || kind) + "]");
-  fm.push("created: " + today);
-  fm.push("status: 已完成");
-} else if (fmProfile === "generic") {
-  fm.push('title: ' + yamlStr("《" + finalTitle + "》深度精读笔记"));
-  fm.push("date: " + today);
-  fm.push("author: " + yamlStr(metadata.author));
-  fm.push("year: " + yamlStr(metadata.year));
-  fm.push("docType: " + yamlStr(kind));
-  fm.push("sourceUrl: " + yamlStr(metadata.url || input));
-  fm.push("tags: [" + yamlStr("精读") + ", " + yamlStr(kindNames[kind] || kind) + "]");
-  fm.push("status: 已完成");
-} else {
-  fm.push('title: ' + yamlStr("《" + finalTitle + "》深度精读笔记"));
-  fm.push("date: " + today);
-  fm.push("sourceUrl: " + yamlStr(metadata.url || input));
-  fm.push("tags: [" + yamlStr("精读") + ", " + yamlStr(kindNames[kind] || kind) + "]");
-}
-fm.push("---");
+const template = __note.buildNoteTemplate({
+  metadata, input, kind, kindLabel: kindNames[kind] || kind, date: today, fmProfile, fastMode,
+  requireCitations, citationLocation, evidenceLocation, attribution
+});
+const finalTitle = template.title;
+const mdPath = outputDir.replace(/[\\/]+$/, "") + "/" + template.suggestedName;
+const fm = template.frontmatter;
 
 function buildDraftPrompt(notes) { return [
   "将以下多块精读结果整合为完整的结构化精读笔记，只输出标准 Markdown（含 YAML frontmatter），不要前言、结尾说明或包裹整篇笔记的代码围栏；笔记内部需要的代码块可保留。",
   sourceStatus !== "partial" ? "来源完整性未确认；不得声称已取得原始来源全文。" : "本次来源不完整。必须在正文开头保留以下可见来源限制，不得称为完整精读或补写未取得的内容：\n" + sourceNotice,
   "模板："
-].concat(fm, [
-  "# 《" + finalTitle + "》深度精读笔记", "",
-  "> 一句话核心概括。", "",
-  "## 1. 概述（主题/背景/核心问题/总体结论，篇幅与整篇笔记相协调）", "",
-  "## 2. 结构拆解（按主题组织，含详细要点；关键结论标注原文出处）" + evidenceLocation + attribution, "",
-  "## 3. 关键概念与术语表（表格）", "",
-  "## 4. 关键引用（仅关键结论" + (requireCitations ? "，必须标注" + citationLocation : "") + "）",
-  "本节逐字引文统一使用中文双引号“…”、「…」、英文双引号或 Markdown 引用块，并标注真实来源；不要用元数据、普通叙述或推测时间戳充当引文。",
-], extraSections, [
-  "---",
-  "*笔记整理于 " + today + "*", "",
+].concat(template.lines, [
   "硬性要求：总篇幅≥" + minWords + "字；语言与原文一致；术语统一；引用必须真实；视频" + (includeTimestamps ? "标注时间戳" : "不标注时间戳") + "。",
   lengthMode === "concise" ? "简洁模式：在满足最低篇幅、关键内容和引文要求的前提下尽量接近最低篇幅；不要为凑长度重复或添加无原文依据的内容。" : "",
   "输出前自检：1)覆盖所有块 2)frontmatter完整 3)各小节齐全 4)引用真实 5)篇幅达标 6)语言一致。",
@@ -583,7 +514,7 @@ if (typeof draft !== "string" || !draft.trim()) return timedResult({ ok: false, 
 // ---------- 5. 程序检查 + 独立原文核验 ----------
 phase("质量校验");
 const qualityStartedAt = Date.now();
-const extractedDraft = __quality.extractNote(draft);
+const extractedDraft = __note.extractNote(draft);
 let verified = extractedDraft.note;
 const draftContext = [];
 if (extractedDraft.context) draftContext.push(Object.assign({ stage: "draft" }, extractedDraft.context));
@@ -600,7 +531,7 @@ const sourceContext = { sourceFile: tempFile, input: input, totalLines: snapshot
   }), failedChunkIds: failedChunkIds, coverageComplete: coverageComplete };
 const repairableSource = sourceStatus !== "partial" && coverageComplete && failedChunkIds.length === 0;
 for (let round = 0; round <= maxRetries; round++) {
-  const localCheck = __quality.checkNoteStructure(verified, structureOptions);
+  const localCheck = __note.checkNoteStructure(verified, structureOptions);
   checkedQuotes = localCheck.quotes;
   checkedLineLocators = localCheck.lineLocators;
   const checkPrompt = [
@@ -734,7 +665,7 @@ for (let round = 0; round <= maxRetries; round++) {
       chunkChecks: chunkChecks, citationChecks: citationChecks, issues: auditIssues
     };
   }
-  const sourceCheck = __quality.validateSourceCheck(check, {
+  const sourceCheck = __evidence.validateSourceCheck(check, {
     chunkPlan: chunkPlan, failedChunkIds: failedChunkIds, coverageComplete: coverageComplete, sourceStatus: sourceStatus, sourceComplete: sourceComplete, textSource: textSource,
     requireCitations: requireCitations, note: verified, visibleNote: localCheck.visibleText, quotes: localCheck.quotes
   });
@@ -770,8 +701,8 @@ for (let round = 0; round <= maxRetries; round++) {
     if (typeof repaired !== "string" || !repaired.trim()) {
       issues.push("修正结果为空或不是字符串，已保留上一份有效笔记"); break;
     }
-    const extractedRepair = __quality.extractNote(repaired);
-    const repairedStructure = __quality.checkNoteStructure(extractedRepair.note, structureOptions);
+    const extractedRepair = __note.extractNote(repaired);
+    const repairedStructure = __note.checkNoteStructure(extractedRepair.note, structureOptions);
     if (!repairedStructure.formatComplete || (localCheck.lengthMet && !repairedStructure.lengthMet)) {
       issues.push("修正结果格式不完整或篇幅退化，已保留上一份有效笔记"); break;
     }
@@ -784,9 +715,9 @@ for (let round = 0; round <= maxRetries; round++) {
 // This sandbox has no file access. Never present the agent's self-reported
 // citations as programmatically verified. The host entry receives a private
 // candidate and can replace this conservative result after reading the file.
-const candidate = { note: verified, passed: passed, issues: issues.slice(), checks: qualityChecks,
-  evidence: qualityEvidence, quotes: checkedQuotes, lineLocators: checkedLineLocators, requireCitations: requireCitations,
-  failedChunkIds: failedChunkIds, fmProfile: fmProfile, sourceStatus: sourceStatus, textSource: textSource };
+const candidate = Object.assign(__evidence.createCitationCandidate(
+  { quotes: checkedQuotes, lineLocators: checkedLineLocators }, qualityEvidence, { requireCitations, textSource }
+), { note: verified, passed, issues: issues.slice(), checks: qualityChecks, failedChunkIds, fmProfile, sourceStatus });
 const proofRequired = requireCitations || checkedQuotes.length > 0;
 const publicIssues = issues.slice();
 const publicChecks = Object.assign({}, qualityChecks);
@@ -795,7 +726,7 @@ if (proofRequired) {
   publicChecks.citationsReal = false;
 }
 const publicPassed = passed && !proofRequired;
-const displayNote = __quality.decorateNote(verified, { sourceStatus: sourceStatus, textSource: textSource,
+const displayNote = __note.decorateNote(verified, { sourceStatus: sourceStatus, textSource: textSource,
   passed: publicPassed, failedChunkIds: failedChunkIds, issues: publicIssues, fmProfile: fmProfile });
 timings.quality = Date.now() - qualityStartedAt;
 return timedResult({

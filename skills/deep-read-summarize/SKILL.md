@@ -25,7 +25,9 @@ whenToUse: 用户提供一本书、论文（arXiv/PDF）、视频链接（YouTub
 用户提供：内容链接、本地文件或本地 Git 仓库目录。博客请给出单篇文章；仓库按同一次提交选读代表文件，注明仓库相对路径与原始行号。
 可选参数：`type`（auto/book/paper/video/blog/repo/web）、`options`（lengthMode / minWords / fastMode / maxChunks / contextBudget / readConcurrency / readRetries / resumeReads / parallelQuality / readCache / readCacheIdentity / maxRetries / requireCitations / includeTimestamps / transcribe / whisperModel / language / device / cpuThreads / transcriptCache / outputDir / tempDir / frontmatter）。
 
-优先调用插件提供的 `deep_read_summarize` 工具，参数为 `{ input, type, options }`。如果当前宿主没有这个工具，按技能末尾提供的 meta / script / args 调用 `workflow` 工具；裸 workflow 无法在宿主侧读取文件做程序化引文核验，须如实报告未核验。
+优先调用插件提供的 `deep_read_summarize` 工具，参数为 `{ input, type, options }`。未选择直连的 profile 在精读工具不可用时可按技能末尾提供的 meta / script / args 调用 `workflow` 工具。裸 workflow 无法在宿主侧读取文件做程序化引文核验，须如实报告未核验。
+
+受信 profile 通过插件配置 `coreLocalText` 选择本地纯文本路径。设为 `true` 使用 DSH 托管模型，配置为明确授权来源和目标的 DeepSeek 路线时使用直连模型。该路径处理 UTF-8 的 .txt、.md 和 .markdown，参数仍使用 input、type 和 options。默认使用原有 workflow。直连工具不可用或返回失败时，报告实际原因。切换线路由 profile 管理者显式执行。
 
 如果用户明确要求“简洁笔记”或“简短精读”，可使用 `options: { "lengthMode": "concise" }`。它默认使用 `minWords: 500` 和 `fastMode: true`，并要求成稿避免无依据的扩写；原文和引文核验仍会执行。用户明确给出的设置优先：单独传入 `minWords` 可覆盖最低篇幅，要保留第 5–7 节则传入 `fastMode: false`。选择模式时不要照抄下方默认示例中的 `minWords: 2500` 或 `fastMode: false`，除非用户明确要求。`minWords` 是最低计数而不是字数上限，不能承诺输出恰好或不超过某个字数。
 
@@ -46,7 +48,7 @@ whenToUse: 用户提供一本书、论文（arXiv/PDF）、视频链接（YouTub
 5. **波次2 并行精读**：每个分块一个子代理深度精读（Map），最多 `readConcurrency` 个槽位同时工作（默认 3，可按宿主能力调整），空闲即领取下一块，输出保持分块顺序
 6. **波次3 合并成稿**：整合为完整笔记（Reduce），内嵌质量自检。预算路径仅在直接汇总超预算时执行有上限的分层汇总；多块原文独立核验。`contextBudget` 返回值为规划估算，并非实际 API Token 用量；若有 warnings、returnMayExceedBudget 或降级原因，应诚实报告。
 7. **质量校验**：程序检查 frontmatter 模板、必要章节和篇幅；核验代理必须读取本次原文，逐块提供摘录、对第 4 节逐字引用提供原句与行号。插件工具入口随后在宿主侧核查已获取原文的行数和逐字引文；裸 workflow 没有这一步。`parallelQuality: true` 时多分块由独立代理并行核验，`readConcurrency` 同时限制并发。不得只看笔记或仅返回 pass。`maxRetries` 为 0–3，修订失败、空结果或结构退化时保留上一份有效成稿。缺总行数、精读失败或已知来源不完整时不做徒劳的全文修订
-8. **落盘（必须，别跳过）**：精读工具只返回 `note`（笔记正文）与 `filePath`（建议路径）——**脚本本身没有文件系统权限**。拿到结果后要用 `write` 工具把 `note` 原样写入 `filePath`（目录不存在就先创建）；不写就等于笔记丢了，用户只会看到一段返回文本
+8. **落盘（必须，别跳过）**。拿到完整笔记后，先检查建议路径是否已有同名文件。主代理取得适用的写入权限后，用 `write` 工具把 `note` 原样写入 `filePath`。写入成功后复读目标文件并核对正文，再报告文件已确认。
 9. **如实交代结果**：`ok: false` 要说明阶段与原因；`qualityPassed: false`、`qualityIssues` 非空或 `failedChunks > 0` 时必须说明。`sourceStatus: unknown` 表示来源完整性未确认，即使其他检查通过也不能宣称获得全文；`partial` 表示已知有缺口。`citationVerification.status` 为 `unverified` 或 `mismatch` 时必须说明并建议复核。若 `draftContext` 中有额外文字，说明它未经过原文核验
 
 跨次精读缓存默认关闭，仅插件工具入口支持；启用 `readCache` 时必须填写 `readCacheIdentity`（供应商、固定模型版本及输出相关设置）。身份由调用者保证，变更时必须更换；缓存明文保存在 `tempDir/.read-cache-v1`，可能包含原文摘录，命中后仍独立核验原文。
@@ -57,7 +59,7 @@ whenToUse: 用户提供一本书、论文（arXiv/PDF）、视频链接（YouTub
 
 精读工具返回 `{ ok, filePath, note, lengthMode, minWords, fastMode, qualityPassed, qualityIssues, qualityChecks, qualityEvidence, citationVerification, failedChunks, coverageComplete, sourceStatus, sourceComplete, textSource, timings, readTimings }`。`sourceStatus` 是 `complete`（取得文本与用户提供的本地纯文本逐字节一致）、`partial`（已知不完整）或 `unknown`（完整性未确认）；视频逐字稿无法证明覆盖完整音频。兼容字段 `sourceComplete` 仅在 `complete` 为 true，false 同时包括 partial 和 unknown。`citationVerification.status` 是 `verified`、`mismatch`、`unverified` 或 `not_applicable`；程序核验仅覆盖第 4 节识别出的逐字引文，不证明语义或其他结论正确。裸 workflow 入口无法进行宿主侧验证，需核验引文时质量不通过。`coverageComplete: false` 表示行数未知或与实际文件不一致。`draftContext` 中的额外文字不属于核验正文。时间字段以毫秒计，不能推测 token 用量。
 
-> ⚠️ **`note` 就是完整笔记正文，`filePath` 只是建议路径**：脚本运行在无文件系统的沙箱里（DSH 的 workflow 契约：脚本只负责协调子代理），**它不会替你写文件**。必须由你（主代理）在拿到结果后用 `write` 工具把它写到 `filePath`——默认 `./output/`，可用 `options.outputDir` 指向 Obsidian 仓库或静态站点的内容目录。
+> **正文已返回时，保存仍待确认。** note 是完整正文，`filePath` 是建议路径。Core 路径的 `delivery.status` 为 `returned` 时，主代理仍需执行写入和核对。旧入口按同样的落盘步骤处理。写入失败、被拒绝或尚未核对时，向用户说明保存待确认及原因。
 
 ```markdown
 ---

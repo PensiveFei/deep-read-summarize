@@ -1,0 +1,697 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { read } = require('../lib/core/read');
+const { decodeSerializedDraft, unwrapRuledDraft } = require('../lib/core/note');
+const replay = require('./fixtures/f03/replay.cjs');
+
+const SOURCE_SHA256 = 'e262ea1f470478134fc6268395ed10802837f490465f452e4c4eed96000a8234';
+const observation = { route: { provider: 'fixture-replay', model: replay.MODEL_REF, revision: '1' }, usage: null };
+const textReply = text => ({ status: 'completed', output: { kind: 'text', text }, ...observation });
+const failed = code => ({ status: 'failed', error: { code, message: 'Fixed replay failure.' }, ...observation });
+const draftBody = [
+  '# 写清提交信息 / Commit messages', '',
+  '## 1. 概述', '写清改动原因以及验证范围。', '',
+  '## 2. 结构', '标题、正文和验证结果构成维护记录。', '',
+  '## 3. 概念', '一次提交尽量覆盖一个问题，便于二分和回滚。', '',
+  '## 4. 引用'
+];
+const standardSections = [
+  '', '## 5. 批判性分析', '例子未覆盖所有团队场景。',
+  '## 6. 应用', '先说明为什么要改，再记录如何验证。',
+  '## 7. 延伸阅读', 'Compare commit messages with the repository history.'
+];
+
+function draftFrom(call, { citationLine = 1, suffix = '' } = {}) {
+  const input = call.messages[1].content;
+  const fm = input.match(/模板：\n(---[\s\S]*?\n---)/);
+  assert.ok(fm, 'Reduce or repair receives the shared template');
+  const requiredSeven = /## 7\. 延伸阅读（/.test(input);
+  const citation = citationLine === null ? '无直接引文。' : '“' + replay.QUOTE + '”（原文第 ' + citationLine + ' 行）';
+  return [fm[1], ...draftBody, citation, ...(requiredSeven ? standardSections : []), suffix].join('\n');
+}
+
+function sourceBlocks(call) {
+  const input = call.messages[1].content;
+  const start = input.lastIndexOf('\n原文：\n');
+  assert.ok(start >= 0);
+  const content = input.slice(start + '\n原文：\n'.length);
+  const pattern = /^块 (\d+)（原文行 (\d+)–(\d+)）\n((?:^\d+: .*\n)+)/gm;
+  const blocks = [];
+  for (const match of content.matchAll(pattern)) {
+    const [, chunkId, start, end, rows] = match;
+    const startLine = Number(start), endLine = Number(end);
+    const expected = replay.LINES.slice(startLine - 1, endLine).map((line, index) => (startLine + index) + ': ' + line);
+    assert.deepEqual(rows.slice(0, -1).split('\n'), expected);
+    blocks.push({ chunkId, startLine, endLine });
+  }
+  assert.ok(blocks.length, 'QC receives actual numbered source rows');
+  return blocks;
+}
+
+function reviewFrom(call) {
+  const blocks = sourceBlocks(call);
+  assert.match(call.messages[1].content, /## 1\. 概述/);
+  const first = blocks.find(block => block.startLine === 1);
+  const includesQuote = call.messages[1].content.includes('“' + replay.QUOTE + '”');
+  return {
+    sourceChecked: true, coverage: true, citationsReal: true, terminologyConsistent: true, languageConsistent: true,
+    issues: [], chunkChecks: blocks.map(block => ({
+      ...block, sourceExcerpt: replay.LINES.slice(block.startLine - 1, block.endLine).find(line => line.trim()), covered: true
+    })),
+    citationChecks: first && includesQuote ? [{ chunkId: first.chunkId, startLine: 1, endLine: 1, quote: replay.QUOTE,
+      sourceQuote: replay.QUOTE, location: '原文第 1 行', verified: true }] : []
+  };
+}
+
+async function setup({ options = {}, typeHint = 'blog', caseId, output = 'schema', model, generate, countTokens, signal } = {}) {
+  const { host } = replay.makeReplayHost();
+  const fixture = replay.makeReplayProvider({ caseId, structuredOutput: output });
+  const { control, events } = replay.makeControl(signal);
+  const { request, ports } = await host.open({ modelRef: replay.MODEL_REF }, control);
+  const calls = [], sourceCalls = [];
+  for (const name of ['acquire', 'readLines', 'confirm']) {
+    const original = ports.source[name];
+    ports.source[name] = (...args) => {
+      sourceCalls.push({ name, args });
+      return original(...args);
+    };
+  }
+  function reply(call, signal) {
+    if (call.phase === 'reduce' || call.phase === 'repair') return textReply(draftFrom(call));
+    if (call.phase === 'verify') {
+      const value = reviewFrom(call);
+      return output === 'json_text' ? textReply(JSON.stringify(value)) : { status: 'completed', output: { kind: 'json', value }, ...observation };
+    }
+    return fixture.provider.generate(call, signal);
+  }
+  const provider = {
+    ...fixture.provider, countTokens,
+    async describeModel(...args) {
+      return { ...await fixture.provider.describeModel(...args), ...model };
+    },
+    generate(call, signal) {
+      calls.push({ call, signal });
+      return generate ? generate(call, signal, () => reply(call, signal)) : reply(call, signal);
+    }
+  };
+  const input = { ...request, typeHint, options: { minWords: 1, lengthMode: 'concise', maxChunks: 2, ...options } };
+  return { request: input, ports, provider, control, events, calls, sourceCalls,
+    read: () => read(input, ports, provider, control) };
+}
+
+function phases(f) { return f.calls.map(({ call }) => call.phase); }
+function attempts(f, phase) { return f.calls.filter(({ call }) => call.phase === phase).map(({ call }) => call); }
+
+test('Core v1 read replays the public UTF-8 fixture through all stages without a host runtime', async () => {
+  const f = await setup({ typeHint: 'auto', output: 'json_text', model: { contextWindow: 8192 } });
+  f.ports.readLimits.maxLines = 3;
+  const result = await f.read();
+  assert.equal(result.status, 'completed');
+  assert.deepEqual(result.issues, []);
+  assert.equal(result.contractVersion, 1);
+  assert.equal(result.sourceStatus, 'complete');
+  assert.equal(result.coverageComplete, true);
+  assert.equal(result.qualityPassed, true, result.issues?.join('\n'));
+  assert.equal(result.citationVerification, 'verified');
+  assert.deepEqual(result.failedChunks, []);
+  const range = { startLine: 1, endLine: 1 };
+  assert.deepEqual(result.citations, [{ quote: replay.QUOTE, location: range, status: 'verified' }]);
+  assert.deepEqual(result.evidence.citationEvidence, [{ quote: replay.QUOTE, sourceQuote: replay.QUOTE, range }]);
+  assert.deepEqual(result.evidence.ranges.flatMap(({ startLine, endLine }) =>
+    Array.from({ length: endLine - startLine + 1 }, (_, i) => startLine + i)), replay.LINES.map((_, i) => i + 1));
+  assert.equal(result.evidence.sourceSha256, SOURCE_SHA256);
+  assert.equal(result.evidence.sourceLineCount, replay.LINES.length);
+  assert.deepEqual(result.evidence.modelCalls, f.calls.map(({ call }) => ({ callId: call.callId, phase: call.phase, observation })));
+  assert.deepEqual(phases(f), ['classify', ...result.evidence.ranges.map(() => 'map'), 'reduce', 'verify']);
+  assert.deepEqual(f.events.map(event => event.seq), f.events.map((_, i) => i + 1));
+  assert.deepEqual(f.sourceCalls.map(item => item.name),
+    ['acquire', 'readLines', 'readLines', 'readLines', 'readLines', 'readLines', 'readLines', 'confirm']);
+  assert.ok(f.sourceCalls.every(({ args }) => args.at(-1) === f.calls[0].signal));
+  for (const { call } of f.calls) {
+    assert.equal(call.deadlineAtMs, f.control.deadlineAtMs);
+    assert.ok(call.maxOutputTokens <= 512);
+    assert.ok(call.messages.every(message => !message.content.includes(f.request.source.ref)));
+  }
+  assert.match(result.note, /created: 2026-12-10/);
+  assert.match(result.note, /Commit messages/);
+  assert.doesNotMatch(result.note, /## 5\./);
+  assert.match(result.suggestedName, /\.md$/);
+});
+
+test('the Task 05 model profile and byte estimates replay the same result twice', async () => {
+  const first = await setup();
+  const second = await setup();
+  const expected = await first.read();
+  assert.equal(expected.status, 'completed');
+  assert.equal(expected.qualityPassed, true, expected.issues?.join('\n'));
+  assert.deepEqual(await second.read(), expected);
+  assert.deepEqual(second.events, first.events);
+});
+
+test('standard template preserves seven sections, bilingual content and the end of the complete draft', async () => {
+  const end = '完整结尾 / final paragraph ' + 'reviewed evidence. '.repeat(150);
+  const f = await setup({ options: { lengthMode: 'standard', frontmatter: 'minimal' }, model: { contextWindow: 32768, maxOutputTokens: 4096 },
+    generate: (call, _, next) => call.phase === 'reduce' ? textReply(draftFrom(call, { suffix: end })) : next() });
+  const result = await f.read();
+  assert.equal(result.status, 'completed');
+  assert.equal(result.qualityPassed, true, result.issues?.join('\n'));
+  assert.match(result.note, /## 7\. 延伸阅读\nCompare commit messages/);
+  assert.match(result.note, /^---\ntitle: .+\ndate: /);
+  assert.ok(result.note.endsWith(end));
+  assert.ok(attempts(f, 'verify')[0].messages[1].content.includes(end));
+});
+
+test('budgeted verification splits source ranges and reviews the whole draft in each group', async () => {
+  const f = await setup({
+    model: { contextWindow: 8192 },
+    options: { contextBudget: { contextWindow: 4096 }, maxChunks: 2 },
+    countTokens: async call => ({
+      count: call.phase === 'verify' && (call.messages[1].content.match(/^块 \d+（原文行/gm) || []).length > 1 ? 3000 : 100,
+      kind: 'tokenizer'
+    })
+  });
+  const result = await f.read();
+  assert.equal(result.status, 'completed');
+  assert.equal(result.qualityPassed, true, result.issues?.join('\n'));
+  const checks = attempts(f, 'verify');
+  assert.deepEqual(checks.map(call => call.callId), ['verify-1', 'verify-2']);
+  for (const call of checks) assert.match(call.messages[1].content, /## 4\. 引用/);
+  assert.deepEqual(checks.flatMap(sourceBlocks).map(({ chunkId }) => chunkId), ['1', '2']);
+});
+
+test('serialized templates are decoded once before ordinary source and citation checks', async () => {
+  for (const [start, citationLine] of [[0, 1], [1, 1], [1, 2]]) {
+    const f = await setup({
+      generate(call, _, next) {
+        if (call.phase !== 'reduce') return next();
+        const draft = draftFrom(call, { citationLine, suffix: 'C:\\notes\\new.txt' });
+        return textReply(JSON.stringify(draft).slice(start));
+      }
+    });
+    const result = await f.read();
+    assert.ok(result.note.includes('C:\\notes\\new.txt'));
+    assert.equal(result.qualityPassed, citationLine === 1, result.issues.join('\n'));
+    assert.equal(result.citationVerification, citationLine === 1 ? 'verified' : 'mismatch');
+  }
+});
+
+test('ordinary, mixed, malformed and nested text is never partially unescaped', () => {
+  const plain = '---\ntitle: "Test"\n---\n# Test\nliteral \\n in text';
+  const json = JSON.stringify(plain);
+  assert.equal(decodeSerializedDraft(json), plain);
+  for (const raw of [plain, json.slice(1, -1), json + '\nextra', JSON.stringify(json),
+    JSON.stringify('---\ntitle: "Test"\n---\nno heading'), json.replace('Test', '\\x'),
+    json.replace('Test', '\\u0054est'), JSON.stringify('# Test\nHello')]) {
+    assert.equal(decodeSerializedDraft(raw), raw);
+  }
+});
+
+test('a plausible review cannot pass a wrong physical locator or a fabricated chunk excerpt', async () => {
+  const f = await setup({ model: { contextWindow: 8192 },
+    generate(call, _, next) {
+      if (call.phase === 'reduce') return textReply(draftFrom(call, { citationLine: 2 }));
+      if (call.phase === 'verify') {
+        const value = reviewFrom(call);
+        value.chunkChecks[0].sourceExcerpt = '这段摘录并不存在';
+        return { status: 'completed', output: { kind: 'json', value }, ...observation };
+      }
+      return next();
+    }
+  });
+  const result = await f.read();
+  assert.equal(result.sourceStatus, 'complete');
+  assert.equal(result.coverageComplete, true);
+  assert.equal(result.qualityPassed, false);
+  assert.equal(result.citationVerification, 'mismatch');
+  assert.deepEqual(result.citations[0].location, { startLine: 2, endLine: 2 });
+  assert.match(result.issues.join('\n'), /摘录与原文不符/);
+  assert.match(result.note, /质量提示/);
+});
+
+test('source excerpts cannot bridge physical lines or leak rejected model text into the note', async () => {
+  const a = replay.LINES[0], b = replay.LINES[2].slice(0, 10);
+  for (const [excerpt, reason] of [
+    [a + ' ' + b, '连续原文'], [a + '\n' + b, '摘录含换行'], ['1: ' + a, '行号'],
+    ['“' + a + '”', '外层引号'], ['REJECTED-SENTINEL…', '省略号'], [b, null]
+  ]) {
+    const f = await setup({ options: { maxChunks: 1, contextBudget: false }, generate(call, _, next) {
+      if (call.phase !== 'verify') return next();
+      const value = reviewFrom(call);
+      assert.ok(value.chunkChecks[0].endLine >= 3);
+      value.chunkChecks[0].sourceExcerpt = excerpt;
+      return { status: 'completed', output: { kind: 'json', value }, ...observation };
+    } });
+    const result = await f.read();
+    assert.equal(result.citationVerification, 'verified');
+    assert.equal(result.qualityPassed, reason === null, result.issues.join('\n'));
+    if (reason) assert.ok(result.issues.some(issue => issue.includes(reason)));
+    assert.doesNotMatch(result.note, /REJECTED-SENTINEL/);
+  }
+});
+
+test('QC errors and missing evidence keep the draft and fail the appropriate quality gates', async t => {
+  for (const mode of ['failed', 'malformed', 'missing', 'budget']) {
+    await t.test(mode, async () => {
+      const f = await setup({ model: { contextWindow: 8192 }, options: { maxRetries: 2 },
+        countTokens: mode === 'budget' ? async call => ({ count: call.phase === 'verify' ? 100000 : 20, kind: 'estimate' }) : undefined,
+        generate(call, _, next) {
+          if (call.phase !== 'verify') return next();
+          if (mode === 'failed') return failed('unavailable');
+          if (mode === 'malformed') return textReply('{"sourceChecked": true}');
+          return { status: 'completed', output: { kind: 'json', value: { ...reviewFrom(call), citationChecks: [] } }, ...observation };
+        }
+      });
+      const result = await f.read();
+      assert.equal(result.status, 'completed');
+      assert.equal(result.sourceStatus, 'complete');
+      assert.equal(result.coverageComplete, true);
+      assert.equal(result.citationVerification, 'unverified');
+      assert.equal(result.qualityPassed, false);
+      assert.match(result.note, /一次提交尽量覆盖一个问题/);
+      assert.match(result.issues.join('\n'), new RegExp({
+        failed: 'verify / unavailable', malformed: 'verify / invalid_output', missing: '缺少对应的原文核验记录',
+        budget: 'verify / budget_exceeded'
+      }[mode]));
+      if (mode !== 'missing') assert.equal(attempts(f, 'repair').length, 0);
+      if (mode === 'budget') assert.equal(attempts(f, 'verify').length, 0);
+    });
+  }
+});
+
+test('verification binds each response to the supplied source ranges', async t => {
+  for (const mode of ['numeric id', 'invented id', 'duplicate coverage']) {
+    await t.test(mode, async () => {
+      const f = await setup({ model: { contextWindow: 8192 }, async generate(call, _, next) {
+        if (call.phase !== 'verify') return next();
+        const blocks = sourceBlocks(call);
+        assert.match(call.messages[0].content, /每个原文块只填一条 chunkChecks/);
+        assert.match(call.messages[0].content, /issues 只列阻止通过的错误/);
+        assert.deepEqual(call.output.schema.properties.chunkChecks.items.properties.chunkId.enum, blocks.map(row => row.chunkId));
+        const reply = await next();
+        const value = reply.output.value;
+        if (mode === 'numeric id') {
+          for (const name of ['chunkChecks', 'citationChecks']) {
+            value[name] = Object.freeze(value[name].map(row => Object.freeze({ ...row, chunkId: Number(row.chunkId) })));
+          }
+        }
+        if (mode === 'invented id') value.chunkChecks[0].chunkId = 'section-1';
+        if (mode === 'duplicate coverage') value.chunkChecks.push({ ...value.chunkChecks[0] });
+        return reply;
+      } });
+      const result = await f.read();
+      assert.equal(result.status, 'completed');
+      assert.equal(result.qualityPassed, mode === 'numeric id', result.issues.join('\n'));
+      if (mode === 'invented id') assert.match(result.issues.join('\n'), /verify \/ invalid_output/);
+      if (mode === 'duplicate coverage') assert.match(result.issues.join('\n'), /分块核验证据无效、重复或未覆盖/);
+    });
+  }
+});
+
+test('a formatted review quote must agree with the note, physical row and original excerpt', async t => {
+  for (const mode of ['same', 'wrong label', 'wrong range', 'wrong draft', 'paraphrase', 'bad source', 'rejected']) {
+    await t.test(mode, async () => {
+      const f = await setup({ model: { contextWindow: 8192 }, async generate(call, _, next) {
+        if (call.phase === 'reduce' && mode === 'wrong draft') return textReply(draftFrom(call, { citationLine: 2 }));
+        const reply = await next();
+        if (call.phase !== 'verify') return reply;
+        const row = reply.output.value.citationChecks[0];
+        if (!row) return reply;
+        row.quote = '“' + row.quote + (mode === 'paraphrase' ? '！' : '') +
+          '”（原文第 ' + (mode === 'wrong label' ? 2 : 1) + ' 行）';
+        if (mode === 'wrong range') row.startLine = row.endLine = 2;
+        if (mode === 'bad source') row.sourceQuote = '虚构前缀' + row.sourceQuote;
+        if (mode === 'rejected') row.verified = false;
+        Object.freeze(row);
+        return reply;
+      } });
+      const result = await f.read();
+      assert.equal(result.status, 'completed');
+      assert.equal(result.qualityPassed, mode === 'same', result.issues.join('\n'));
+      assert.equal(result.citationVerification === 'verified', mode === 'same');
+      if (mode === 'same') assert.equal(result.evidence.citationEvidence[0].quote, replay.QUOTE);
+    });
+  }
+});
+
+test('a rule before a complete Markdown fence never bypasses draft validation', async () => {
+  const fence = '\x60'.repeat(3);
+  for (const citationLine of [1, 2]) {
+    const f = await setup({ model: { contextWindow: 8192 }, generate(call, _, next) {
+      if (call.phase !== 'reduce') return next();
+      const draft = draftFrom(call, { citationLine }).trimEnd();
+      const wrapped = '---\n\n' + fence + 'markdown\n' + draft + '\n' + fence;
+      assert.equal(unwrapRuledDraft(wrapped), draft);
+      assert.equal(unwrapRuledDraft(wrapped.replace(/\n/g, '\r\n')).replace(/\r\n/g, '\n'), draft);
+      for (const raw of [wrapped.slice(0, -3), wrapped + '\nextra', wrapped + '\n' + wrapped,
+        wrapped.replace('markdown', 'js'), wrapped.replace('---\n\n', '---\nkey: value\n'),
+        wrapped.replace('markdown\n---', 'markdown\n# Body')]) assert.equal(unwrapRuledDraft(raw), raw);
+      return textReply(wrapped);
+    } });
+    const result = await f.read();
+    assert.equal(result.qualityPassed, citationLine === 1, result.issues.join('\n'));
+    assert.equal(result.citationVerification, citationLine === 1 ? 'verified' : 'mismatch');
+  }
+});
+
+test('Core supplies the trusted header for a Markdown body and checks any returned YAML', async t => {
+  for (const mode of ['bare body', 'fenced body', 'invalid frontmatter']) {
+    await t.test(mode, async () => {
+      const f = await setup({ model: { contextWindow: 8192 }, options: { frontmatter: 'minimal' }, generate(call, _, next) {
+        if (call.phase !== 'reduce') return next();
+        const draft = draftFrom(call);
+        if (mode === 'invalid frontmatter') return textReply(draft.replace(/^title: .+$/m, 'title: "Incorrect"'));
+        const body = draft.replace(/^---\n[\s\S]*?\n---\n/, '');
+        const fence = '\x60'.repeat(3);
+        return textReply(mode === 'fenced body' ? fence + 'markdown\n' + body + '\n' + fence : body);
+      } });
+      const result = await f.read();
+      assert.equal(result.status, 'completed');
+      assert.equal(result.qualityPassed, mode !== 'invalid frontmatter', result.issues.join('\n'));
+      if (mode === 'invalid frontmatter') assert.match(result.issues.join('\n'), /frontmatter 字段缺失或不符合本次模板：title/);
+      else assert.match(result.note, /^---\ntitle: .+\ndate: 2026-12-10\nsourceUrl: ""\ntags: .+\n---\n/);
+    });
+  }
+});
+
+test('when citations are optional, a draft with no quotations reports not_applicable', async () => {
+  const f = await setup({ options: { requireCitations: false }, model: { contextWindow: 8192 },
+    generate: (call, _, next) => call.phase === 'reduce' ? textReply(draftFrom(call, { citationLine: null })) : next() });
+  const result = await f.read();
+  assert.equal(result.citationVerification, 'not_applicable');
+  assert.equal(result.qualityPassed, true, result.issues?.join('\n'));
+  assert.deepEqual(result.citations, []);
+});
+
+test('Reduce can copy a literal excerpt with its original physical line', async () => {
+  const quote = replay.LINES[2].slice(0, replay.LINES[2].indexOf('。') + 1);
+  const citation = '> “' + quote + '”（原文第 3 行）';
+  const f = await setup({ model: { contextWindow: 8192 }, generate(call, _, next) {
+    if (call.phase === 'reduce') {
+      assert.match(call.messages[1].content, /可以原样复制的短引文/);
+      assert.doesNotMatch(call.messages[1].content, /本节逐字引文统一|“…”|「…」/);
+      assert.ok(call.messages[1].content.includes(citation));
+      return textReply(draftFrom(call, { suffix: citation }));
+    }
+    if (call.phase === 'verify') {
+      const value = reviewFrom(call);
+      const block = sourceBlocks(call).find(row => row.startLine <= 3 && row.endLine >= 3);
+      value.citationChecks.push({
+        chunkId: block.chunkId, startLine: 3, endLine: 3, quote, sourceQuote: quote, location: '原文第 3 行', verified: true
+      });
+      return { status: 'completed', output: { kind: 'json', value }, ...observation };
+    }
+    return next();
+  } });
+  const result = await f.read();
+  assert.equal(result.qualityPassed, true, result.issues.join('\n'));
+  assert.deepEqual(result.citations.find(item => item.quote === quote),
+    { quote, location: { startLine: 3, endLine: 3 }, status: 'verified' });
+});
+
+test('short single-line inputs keep Map commentary out of the draft without bypassing citation checks', async () => {
+  const quote = 'The café closes its doors at noon.';
+  const commentary = 'The owners want a long lunch break.';
+  const lines = ['', quote, ''];
+  const sha256 = require('node:crypto').createHash('sha256').update(lines.join('\n')).digest('hex');
+  const f = await setup({ typeHint: 'book', options: { maxChunks: 1, contextBudget: false }, generate(call) {
+    if (call.phase === 'map') return textReply(commentary);
+    if (call.phase === 'reduce') {
+      assert.match(call.messages[0].content, /仅复制给定的一条逐字引文/);
+      assert.ok(call.messages[1].content.includes('> “' + quote + '”（原文第 2 行）'));
+      assert.ok(!call.messages[1].content.includes(commentary));
+      return textReply(draftFrom(call, { citationLine: null, suffix: '> “' + commentary + '”（原文第 2 行）' }));
+    }
+    return { status: 'completed', output: { kind: 'json', value: {
+      sourceChecked: true, coverage: true, citationsReal: true, terminologyConsistent: true, languageConsistent: true,
+      issues: [], chunkChecks: [{ chunkId: '1', startLine: 1, endLine: 3, sourceExcerpt: quote, covered: true }],
+      citationChecks: [{ chunkId: '1', startLine: 2, endLine: 2, quote: commentary,
+        sourceQuote: commentary, location: '原文第 2 行', verified: true }]
+    } }, ...observation };
+  } });
+  f.ports.source = {
+    async acquire() { return { id: 'excerpt', sha256, lineCount: 3, status: 'complete' }; },
+    async readLines() { return { snapshotId: 'excerpt', sha256, complete: true,
+      lines: lines.map((text, index) => ({ number: index + 1, text })) }; },
+    async confirm() { return { snapshotIntact: true, inputStable: true }; }
+  };
+  const result = await f.read();
+  assert.deepEqual(phases(f), ['map', 'reduce', 'verify']);
+  assert.equal(result.qualityPassed, false);
+  assert.equal(result.citationVerification, 'mismatch');
+});
+
+test('a long opening line and its exception keep separate verbatim locators through review', async () => {
+  const lines = [
+    'The programme allows participants to borrow equipment and return it to any of the designated collection points on weekdays,',
+    'except on public holidays.'
+  ];
+  assert.ok(lines[0].length > 120);
+  const sha256 = require('node:crypto').createHash('sha256').update(lines.join('\n')).digest('hex');
+  const quotes = lines.map((s, i) => '> “' + s + '”（原文第 ' + (i + 1) + ' 行）');
+  const f = await setup({ typeHint: 'web', options: { maxChunks: 1, contextBudget: false }, generate(call) {
+    if (call.phase === 'map') return textReply(lines.join(' '));
+    if (call.phase === 'reduce') {
+      assert.match(call.messages[0].content, /逐字引文不跨行/);
+      for (const q of quotes) assert.ok(call.messages[1].content.includes(q));
+      return textReply(draftFrom(call, { citationLine: null, suffix: quotes.join('\n\n') }));
+    }
+    assert.match(call.messages[0].content, /sourceExcerpt.*一个非空行.*不拼接/);
+    return { status: 'completed', output: { kind: 'json', value: {
+      sourceChecked: true, coverage: true, citationsReal: true, terminologyConsistent: true, languageConsistent: true,
+      issues: [], chunkChecks: [{ chunkId: '1', startLine: 1, endLine: 2, sourceExcerpt: lines[0].slice(0, 12), covered: true }],
+      citationChecks: lines.map((s, i) => ({ chunkId: '1', startLine: i + 1, endLine: i + 1, quote: s,
+        sourceQuote: s, location: '原文第 ' + (i + 1) + ' 行', verified: true }))
+    } }, ...observation };
+  } });
+  f.ports.source = {
+    async acquire() { return { id: 'opening', sha256, lineCount: 2, status: 'complete' }; },
+    async readLines() { return { snapshotId: 'opening', sha256, complete: true,
+      lines: lines.map((text, index) => ({ number: index + 1, text })) }; },
+    async confirm() { return { snapshotIntact: true, inputStable: true }; }
+  };
+  const result = await f.read();
+  assert.equal(result.qualityPassed, true, result.issues?.join('\n') || result.error?.message);
+  assert.deepEqual(result.citations.map(row => row.location), [
+    { startLine: 1, endLine: 1 }, { startLine: 2, endLine: 2 }
+  ]);
+});
+
+test('transcript examples keep literal text and the physical line, including during repair', async () => {
+  const quote = 'There is a ten-minute break between the sessions.';
+  const rows = ['[00:00:00] Example workshop', '[00:00:12] ' + quote];
+  const example = '> “' + quote + '”（原文第 2 行）';
+  const f = await setup({ typeHint: 'video', model: { contextWindow: 16000 },
+    options: { maxRetries: 1, maxChunks: 1 }, generate(call) {
+      if (call.phase === 'map') return textReply('The break lasts ten minutes.');
+      if (call.phase === 'reduce') return textReply(draftFrom(call).split('## 2.')[0]);
+      if (call.phase === 'repair') return textReply(draftFrom(call, { citationLine: null, suffix: example }));
+      const complete = call.messages[1].content.includes('## 4. 引用');
+      return { status: 'completed', output: { kind: 'json', value: {
+        sourceChecked: true, coverage: true, citationsReal: complete, terminologyConsistent: true, languageConsistent: true,
+        issues: [], chunkChecks: [{ chunkId: '1', startLine: 1, endLine: 2, sourceExcerpt: rows[0], covered: true }],
+        citationChecks: complete ? [{ chunkId: '1', startLine: 2, endLine: 2, quote,
+          sourceQuote: rows[1], location: '原文第 2 行', verified: true }] : []
+      } }, ...observation };
+    } });
+  const sha256 = require('node:crypto').createHash('sha256').update(rows.join('\n')).digest('hex');
+  f.ports.source = {
+    async acquire() { return { id: 'transcript', sha256, lineCount: 2, status: 'complete' }; },
+    async readLines() { return { snapshotId: 'transcript', sha256, complete: true,
+      lines: rows.map((text, index) => ({ number: index + 1, text })) }; },
+    async confirm() { return { snapshotIntact: true, inputStable: true }; }
+  };
+  const result = await f.read();
+  assert.equal(result.qualityPassed, true, result.issues?.join('\n') || result.error?.message);
+  assert.deepEqual(phases(f), ['map', 'reduce', 'verify', 'repair', 'verify']);
+  for (const phase of ['reduce', 'repair']) assert.ok(attempts(f, phase)[0].messages[1].content.includes(example));
+  assert.match(attempts(f, 'verify')[0].messages[0].content, /sourceExcerpt.*不拼接/);
+  assert.deepEqual(result.citations, [{ quote, location: { startLine: 2, endLine: 2 }, status: 'verified' }]);
+});
+
+test('QC rejects a changed snapshot and distinguishes changed input from an unknown source', async t => {
+  for (const mode of ['substituted-page', 'same-id-different-rows', 'changed-input', 'partial-source', 'unknown-source']) {
+    await t.test(mode, async () => {
+      const f = await setup({ model: { contextWindow: 8192 } });
+      const source = f.ports.source;
+      const acquire = source.acquire, readLines = source.readLines, confirm = source.confirm;
+      if (mode === 'partial-source' || mode === 'unknown-source') {
+        source.acquire = async (...args) => ({ ...await acquire(...args), status: mode === 'partial-source' ? 'partial' : 'unknown' });
+        source.readLines = (snapshot, ...args) => readLines({ ...snapshot, status: 'complete' }, ...args);
+      }
+      if (mode === 'substituted-page' || mode === 'same-id-different-rows') {
+        source.readLines = async (...args) => {
+          const page = await readLines(...args);
+          if (!attempts(f, 'reduce').length) return page;
+          return mode === 'substituted-page' ? { ...page, snapshotId: 'foreign' }
+            : { ...page, lines: page.lines.map(row => ({ ...row, text: row.text + ' altered' })) };
+        };
+      }
+      if (mode === 'changed-input') {
+        source.confirm = async (...args) => ({ ...await confirm(...args), inputStable: false });
+      }
+      const result = await f.read();
+      const badReread = mode === 'substituted-page' || mode === 'same-id-different-rows';
+      assert.equal(result.status, 'completed');
+      assert.equal(result.sourceStatus, mode === 'partial-source' ? 'partial' : 'unknown');
+      assert.equal(result.coverageComplete, !badReread);
+      assert.equal(result.qualityPassed, mode === 'unknown-source');
+      assert.equal(result.citationVerification, badReread ? 'unverified' : 'verified');
+      if (badReread) {
+        assert.equal(attempts(f, 'verify').length, 0);
+        assert.deepEqual(result.evidence.citationEvidence, []);
+        assert.match(result.issues.join('\n'), /source_changed/);
+      }
+    });
+  }
+});
+
+test('a partial Map keeps ordered ranges and visible gaps, and an all-failed Map stops before Reduce', async () => {
+  const f = await setup({ caseId: 'failed_chunk', options: { maxRetries: 3, contextBudget: false } });
+  const result = await f.read();
+  assert.equal(result.status, 'completed');
+  assert.deepEqual(result.failedChunks, ['2']);
+  assert.equal(result.coverageComplete, true);
+  assert.equal(result.qualityPassed, false);
+  assert.match(result.note, /未成功精读的分块：2/);
+  const [reduce] = attempts(f, 'reduce');
+  assert.match(reduce.messages[0].content, /已知缺口：块 2/);
+  assert.match(reduce.messages[1].content, /===== 块 1.+\n[\s\S]+===== 块 2.+\n精读失败/);
+  assert.equal(attempts(f, 'repair').length, 0);
+
+  const all = await setup({ generate: (call, _, next) => call.phase === 'map' ? failed('unavailable') : next() });
+  assert.deepEqual(await all.read(), { status: 'failed', contractVersion: 1, stage: 'map',
+    error: { code: 'unavailable', message: 'All Map chunks failed.' } });
+  assert.ok(phases(all).every(phase => phase === 'map'));
+});
+
+test('a corrected draft is accepted only after another QC using the same snapshot; a failed repair preserves the draft', async t => {
+  for (const mode of ['corrected', 'failed', 'failed_recheck']) {
+    await t.test(mode, async () => {
+      const f = await setup({ model: { contextWindow: 8192 }, options: { maxRetries: 1 },
+        generate(call, _, next) {
+          if (call.phase === 'reduce') return textReply(draftFrom(call, { citationLine: 2, suffix: '原稿的结束段。' }));
+          if (call.phase === 'repair') {
+            assert.match(call.messages[1].content, /"startLine":1,"endLine":1/);
+            return mode === 'failed' ? failed('unavailable') :
+              textReply(draftFrom(call, { citationLine: mode === 'corrected' ? 1 : 2, suffix: '修订稿的结束段。' }));
+          }
+          return next();
+        }
+      });
+      const result = await f.read();
+      assert.equal(result.status, 'completed');
+      assert.equal(result.qualityPassed, mode === 'corrected');
+      assert.equal(result.citationVerification, mode === 'corrected' ? 'verified' : 'mismatch');
+      assert.deepEqual(attempts(f, 'verify').map(call => call.callId), mode === 'failed' ? ['verify'] : ['verify', 'verify-repair-1']);
+      assert.ok(result.note.endsWith(mode === 'corrected' ? '修订稿的结束段。' : '原稿的结束段。'));
+      if (mode !== 'corrected') assert.match(result.issues.join('\n'), /保留已有正文/);
+      const [acquire, ...rest] = f.sourceCalls;
+      assert.equal(acquire.name, 'acquire');
+      assert.equal(rest.filter(item => item.name === 'confirm').length, 1);
+      assert.ok(rest.every(item => item.args[0].sha256 === SOURCE_SHA256));
+    });
+  }
+});
+
+test('Reduce compresses ordered adjacent groups when direct rendering will not fit', async () => {
+  const f = await setup({
+    countTokens: async call => ({
+      count: 100 + (call.messages[1].content.match(/░/g) || []).length * 8,
+      kind: 'tokenizer'
+    }),
+    generate(call, _, next) {
+      if (call.phase === 'map') return textReply('░'.repeat(150));
+      if (call.phase === 'reduce' && call.callId !== 'reduce') return textReply('compressed ' + call.callId);
+      return next();
+    }
+  });
+  const result = await f.read();
+  assert.equal(result.qualityPassed, true, result.issues?.join('\n'));
+  const reductions = attempts(f, 'reduce');
+  assert.deepEqual(reductions.map(call => call.callId), ['reduce-1-1', 'reduce-1-2', 'reduce']);
+  assert.match(reductions[2].messages[1].content, /===== 块 1.+\ncompressed reduce-1-1\n\n===== 块 2.+\ncompressed reduce-1-2/);
+});
+
+test('Reduce fails on an oversized intermediate, no progress or exhaustion of three rounds', async t => {
+  for (const mode of ['oversized', 'no_progress', 'round_limit']) {
+    await t.test(mode, async () => {
+      const f = await setup({
+        countTokens: async call => {
+          const markers = (call.messages[1].content.match(/░/g) || []).length;
+          const count = call.callId === 'reduce' ? 3000 + markers
+            : call.phase === 'reduce' && mode === 'oversized' ? 3000 : 100;
+          return { count, kind: 'estimate' };
+        },
+        generate(call, _, next) {
+          if (call.phase === 'map') return textReply('░'.repeat(100));
+          if (call.phase === 'reduce' && call.callId !== 'reduce') {
+            const round = Number(call.callId.split('-')[1]);
+            return textReply('░'.repeat(mode === 'no_progress' ? 200 : 100 - round * 10));
+          }
+          return next();
+        }
+      });
+      const result = await f.read();
+      assert.equal(result.status, 'failed');
+      assert.equal(result.stage, 'reduce');
+      assert.equal(result.error.code, 'budget_exceeded');
+      assert.match(result.error.message, { oversized: /single Map result/, no_progress: /no compression progress/, round_limit: /three intermediate rounds/ }[mode]);
+      assert.deepEqual(attempts(f, 'reduce').map(call => call.callId), {
+        oversized: [], no_progress: ['reduce-1-1'], round_limit: ['reduce-1-1', 'reduce-2-1', 'reduce-3-1']
+      }[mode]);
+    });
+  }
+});
+
+test('denied authorization makes zero Provider calls, and a stopped Reduce has a typed error', async () => {
+  const denied = await setup();
+  denied.ports.authorizeModel = async () => 'denied';
+  denied.provider.describeModel = denied.provider.countTokens = denied.provider.generate = () => assert.fail('Provider was called');
+  const blocked = await denied.read();
+  assert.equal(blocked.status, 'failed');
+  assert.equal(blocked.stage, 'acquire');
+  assert.equal(blocked.error.code, 'policy_denied');
+  assert.deepEqual(denied.sourceCalls, []);
+
+  const f = await setup({ generate: (call, _, next) => call.phase === 'reduce'
+    ? { status: 'stopped', reason: 'length', ...observation } : next() });
+  const result = await f.read();
+  assert.equal(result.status, 'failed');
+  assert.equal(result.stage, 'reduce');
+  assert.equal(result.error.code, 'budget_exceeded');
+  assert.equal(attempts(f, 'verify').length, 0);
+});
+
+test('cancellation interrupts non-cooperative Reduce and QC and discards late responses', { timeout: 5000 }, async t => {
+  for (const phase of ['reduce', 'verify']) {
+    await t.test(phase, async () => {
+      const controller = new AbortController();
+      let started, release;
+      const ready = new Promise(resolve => { started = resolve; });
+      const late = new Promise(resolve => { release = resolve; });
+      const f = await setup({ signal: controller.signal, model: { contextWindow: 8192 },
+        generate(call, signal, next) {
+          if (call.phase !== phase) return next();
+          started(signal);
+          return late;
+        }
+      });
+      const pending = f.read();
+      const childSignal = await ready;
+      controller.abort();
+      const result = await pending;
+      assert.equal(childSignal.aborted, true);
+      assert.equal(result.status, 'cancelled');
+      assert.equal(result.stage, phase);
+      assert.equal(result.error.code, 'cancelled');
+      const trace = f.events.slice();
+      release(textReply('Late draft'));
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(f.events, trace);
+      assert.equal(f.sourceCalls.some(item => item.name === 'confirm'), false);
+      assert.equal(phases(f).at(-1), phase);
+    });
+  }
+});

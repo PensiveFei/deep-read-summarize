@@ -5,6 +5,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.9.0] — 2026-12-15
+
+新增可选的本地文本精读和 Node CLI，DSH 默认工作流保持不变。
+
+- DSH 可在受信配置中启用 `coreLocalText`，使用当前会话的托管模型，或将指定文件授权给 DeepSeek 官方接口。设为 `false` 并重启该 profile 即可回退。
+- 新增 `deepread` 命令。输入单个 UTF-8 的 `.txt`、`.md` 或 `.markdown` 文件，输出 Markdown 或 JSON。同名文件默认保留，显式指定 `--overwrite` 才允许替换。
+- 按原文行号核对直接引文与分块摘录。处理模型把整篇笔记序列化或包在 Markdown 围栏中的情况，保留核验失败提示。修复转写结果长度相同但字节不同时的缓存评测误判。
+- 本版新增路径覆盖 DSH headless 与 Node CLI。DSH Desktop 新路径仍处于试验阶段。原有下载、解析和转写继续使用原工作流。运行时质检不代表已完成人工语义复核。
+
+[配置、文件授权与示例](https://github.com/PensiveFei/deep-read-summarize/blob/v0.9.0/README.md#本地文本精读与-node-cli) · [迁移记录 #26](https://github.com/PensiveFei/deep-read-summarize/pull/26)
+
 ## [0.8.2] — 2026-12-12
 
 修正字符分块的漏读与越界问题，逐块核对质检摘录，减少断点续跑时的重复解码。

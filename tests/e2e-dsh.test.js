@@ -6,6 +6,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
+const { read } = require('../lib/core/read');
+const { hashSourceBytes } = require('../lib/source-proof');
+const replay = require('./fixtures/f03/replay.cjs');
+const { attestInstall, fixtureProof, packageTreeSha256, readiness, verifyCliRun, verifyDshRun, verifyReading } =
+  require('../benchmarks/evaluation/live-smoke.cjs');
 
 const { PATCH, TASK, SOURCE, newestNote, verifySavedNote, plan } = require('../scripts/e2e-dsh');
 
@@ -116,4 +121,222 @@ test('DSH local and global npm Windows shims resolve to the Node entry', t => {
   for (const shim of [globalShim, path.join(modules, '.bin', 'dsh.cmd')]) {
     assert.deepEqual(dshInvocation(shim), { command: process.execPath, prefix: [entry] });
   }
+});
+
+function tempDir(t) {
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'drs-live-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+async function coreResult() {
+  const { host } = replay.makeReplayHost();
+  const { provider } = replay.makeReplayProvider();
+  const { control } = replay.makeControl();
+  const { request, ports } = await host.open({ modelRef: replay.MODEL_REF }, control);
+  const result = await read({ ...request, typeHint: 'auto', options: { ...request.options, lengthMode: 'concise' } },
+    ports, provider, control);
+  assert.equal(result.status, 'completed');
+  assert.equal(result.qualityPassed, true, result.issues.join('\n'));
+  return result;
+}
+
+function dshEvidence(t, result, { omit, diskNote = result.note, toolArgs, requestedModel = 'parent-model' } = {}) {
+  const work = tempDir(t);
+  const sessions = path.join(work, 'sessions');
+  const journalDir = path.join(sessions, 'project', sessionId);
+  const filePath = './output/note.md';
+  const file = path.join(work, filePath);
+  fs.mkdirSync(journalDir, { recursive: true });
+  fs.mkdirSync(path.dirname(file));
+  fs.writeFileSync(file, diskNote);
+  const value = {
+    ok: true, contractVersion: result.contractVersion, qualityPassed: result.qualityPassed,
+    coverageComplete: result.coverageComplete, sourceStatus: result.sourceStatus, filePath, note: result.note,
+    delivery: { status: 'returned' }, citationVerification: { status: result.citationVerification },
+    modelProvider: { id: 'dsh-managed', target: { mode: 'delegated' }, requestedModel,
+      requestedRoute: { provider: 'deepseek-official', model: requestedModel } },
+    qualityEvidence: {
+      sourceSha256: result.evidence.sourceSha256, totalLines: result.evidence.sourceLineCount, failedChunkIds: [],
+      citations: result.citations, modelCalls: result.evidence.modelCalls.map(item => ({
+        ...item, observation: { route: null, usage: null }
+      })),
+      citationChecks: result.evidence.citationEvidence.map(({ quote, sourceQuote, range }) =>
+        ({ quote, sourceQuote, ...range, verified: true }))
+    }
+  };
+  const rows = [{ type: 'session', id: sessionId }];
+  const events = [{ type: 'session', sessionId, cwd: work }];
+  function success(name, args, text, meta) {
+    if (omit === name) return;
+    const callId = 'call-' + name;
+    const message = { toolCallId: callId, isError: false, content: [{ type: 'text', text }] };
+    events.push({ type: 'tool_call', callId, tool: name }, { type: 'tool_result', callId, status: 'completed' });
+    rows.push({ type: 'tool/call', data: { name, callId, arguments: JSON.stringify(args) } },
+      { type: 'tool/result', surfaceOp: 'append', data: { message, meta } });
+  }
+  success('deep_read_summarize', toolArgs ?? { input: './input.md', type: 'auto', options: { lengthMode: 'concise', minWords: 1 } },
+    JSON.stringify(value));
+  success('write', { file_path: filePath, content: result.note }, 'created', { operation: 'create', path: file });
+  const readLines = diskNote.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n');
+  success('read', { file_path: filePath }, 'read', { path: file, offset: 1, totalLines: readLines.length,
+    lines: readLines.map((text, index) => ({ number: index + 1, text })) });
+  events.push({ type: 'final', sessionId, reason: { kind: 'completed' } });
+  const jsonl = records => records.map(event => JSON.stringify(event)).join('\n') + '\n';
+  fs.writeFileSync(path.join(journalDir, 'session.v4.jsonl'), jsonl(rows));
+  return { stdout: jsonl(events), sessions, work, source: fixtureProof(fs.readFileSync(SOURCE)),
+    provider: 'dsh-managed', model: 'parent-model', parentModel: 'parent-model' };
+}
+
+test('Desktop journal verifies delivery only, without inferring GUI consent or printing private content', async t => {
+  const { verifyDesktop } = require('../benchmarks/evaluation/desktop.cjs');
+  const result = await coreResult();
+  const { work, sessions } = dshEvidence(t, result);
+  const file = path.join(sessions, 'project', sessionId, 'session.v4.jsonl');
+  const input = path.join(work, 'input.md');
+  fs.copyFileSync(SOURCE, input);
+  const proof = verifyDesktop(work, file);
+  assert.equal(proof.deliveryVerified, true);
+  assert.equal(proof.guiAuthorization, 'pending');
+  assert.equal(proof.hostVersion, 'pending');
+  assert.equal(proof.installedPackage, 'pending');
+  assert.equal(proof.noteSha256, hashSourceBytes(Buffer.from(result.note)));
+  assert.ok(!JSON.stringify(proof).includes(sessionId));
+  assert.ok(!JSON.stringify(proof).includes(work));
+  const original = fs.readFileSync(file, 'utf8').trim().split('\n').map(s => JSON.parse(s));
+  const mutate = change => {
+    const rows = structuredClone(original);
+    change(rows);
+    fs.writeFileSync(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+  };
+  mutate(rows => rows[6].data.meta.lines.pop());
+  assert.throws(() => verifyDesktop(work, file), /incomplete_readback/);
+  mutate(rows => { rows[4].data.message.isError = true; });
+  assert.throws(() => verifyDesktop(work, file), /failed_or_missing_write/);
+  mutate(rows => rows.push(rows[2]));
+  assert.throws(() => verifyDesktop(work, file), /failed_or_missing_deep_read/);
+  mutate(rows => rows.splice(1, 0, ...rows.splice(5, 2)));
+  assert.throws(() => verifyDesktop(work, file), /out_of_order/);
+  mutate(rows => { rows[0].id = 'session-other'; });
+  assert.throws(() => verifyDesktop(work, file), /wrong_session/);
+  mutate(rows => { rows[3].data.callId = rows[1].data.callId; });
+  assert.throws(() => verifyDesktop(work, file), /bad_call_id/);
+  mutate(rows => { rows[2].data.message.content[0].text = rows[2].data.message.content[0].text.replace('dsh-managed', 'deepseek'); });
+  assert.throws(() => verifyDesktop(work, file), /wrong_route/);
+  mutate(() => {});
+  fs.appendFileSync(input, 'extra');
+  assert.throws(() => verifyDesktop(work, file), /wrong_fixture/);
+  fs.copyFileSync(SOURCE, input);
+  fs.appendFileSync(path.join(work, 'output', 'note.md'), 'extra');
+  assert.throws(() => verifyDesktop(work, file), /wrong_delivery/);
+});
+
+test('v1 DSH binds the Core note to a completed parent tool, write and read in the same session', async t => {
+  const result = await coreResult();
+  const input = dshEvidence(t, result, { diskNote: result.note.replace(/\n/g, '\r\n') + '\r\n' });
+  const { proof } = verifyDshRun(input);
+  assert.equal(proof.contractVersion, 1);
+  assert.equal(proof.qualityPassed, true);
+  assert.deepEqual(proof.citations.map(citation => citation.location), [{ startLine: 1, endLine: 1 }]);
+  assert.equal(proof.invocation.callId, 'call-deep_read_summarize');
+  assert.equal(proof.delivery.writeCallId, 'call-write');
+  assert.equal(proof.delivery.readCallId, 'call-read');
+  assert.ok(proof.modelCalls.every(call => call.route === null && call.usage === null));
+});
+
+test('missing DSH files distinguish an absent call, failed tool or missing write without disclosing raw events', async t => {
+  const result = await coreResult();
+  const input = dshEvidence(t, result);
+  fs.unlinkSync(path.join(input.work, 'output', 'note.md'));
+  const events = input.stdout.trim().split('\n').map(line => JSON.parse(line));
+  function reason(stream, expected) {
+    const stdout = stream.map(event => JSON.stringify({ ...event, private: 'never print me' })).join('\n');
+    assert.throws(() => verifyDshRun({ ...input, stdout }), err => expected.test(err.message) && !err.message.includes('never print me'));
+  }
+  reason(events.slice(0, 1), /No parent deep_read_summarize call/);
+  reason(events.slice(0, 2), /Incomplete parent deep_read_summarize call/);
+  reason(events.slice(0, 3), /No parent write call/);
+  reason(events.slice(0, 4), /Incomplete parent write call/);
+  reason(events, /Parent write completed without/);
+});
+
+test('v1 DSH rejects a missing tool call, a handwritten or altered note, and the wrong profile route', async t => {
+  const result = await coreResult();
+  assert.throws(() => verifyDshRun(dshEvidence(t, result, { omit: 'deep_read_summarize' })), /没有成功调用/);
+  assert.throws(() => verifyDshRun(dshEvidence(t, result, { omit: 'write' })), /parent-session write/);
+  assert.throws(() => verifyDshRun(dshEvidence(t, result, { omit: 'read' })), /parent-session read/);
+  assert.throws(() => verifyDshRun(dshEvidence(t, result, { diskNote: result.note + '\nwrong' })), /正文与工具返回/);
+  assert.throws(() => verifyDshRun(dshEvidence(t, result, { requestedModel: 'unexpected' })), /wrong precision-reading/);
+  assert.throws(() => verifyDshRun(dshEvidence(t, result, {
+    toolArgs: { input: './other.md', type: 'auto', options: { lengthMode: 'concise', minWords: 1 } }
+  })), /parent-session deep_read_summarize/);
+});
+
+test('v1 verification rejects old responses, false quality, and shifted physical lines even if reported verified', async () => {
+  const result = await coreResult();
+  const source = fixtureProof(fs.readFileSync(SOURCE));
+  assert.throws(() => verifyReading({ ...result, contractVersion: undefined }, source, 'dsh-managed'), /Core v1/);
+  assert.throws(() => verifyReading({ ...result, contractVersion: 2 }, source, 'dsh-managed'), /Core v1/);
+  assert.throws(() => verifyReading({ ...result, qualityPassed: false }, source, 'dsh-managed'), /quality or source/);
+  const range = { startLine: 2, endLine: 2 };
+  const wrong = {
+    ...result, note: result.note.replace('原文第 1 行', '原文第 2 行'),
+    citations: result.citations.map(item => ({ ...item, location: range })),
+    evidence: { ...result.evidence, citationEvidence: result.evidence.citationEvidence.map(item => ({ ...item, range })) }
+  };
+  assert.throws(() => verifyReading(wrong, source, 'dsh-managed'), /physical source lines/);
+  const alternate = '另一条被低估的原则是';
+  const location = { startLine: 7, endLine: 7 };
+  const correctButNotRequired = {
+    ...result, note: result.note.replace('“' + replay.QUOTE + '”（原文第 1 行）', '“' + alternate + '”（原文第 7 行）'),
+    citations: [{ quote: alternate, location, status: 'verified' }],
+    evidence: { ...result.evidence, citationEvidence: [{ quote: alternate, sourceQuote: alternate, range: location }] }
+  };
+  assert.throws(() => verifyReading(correctButNotRequired, source, 'dsh-managed'), /missing the expected public-fixture/);
+});
+
+test('v1 CLI requires a successful save receipt, direct model evidence and valid Core result JSON', async t => {
+  const result = await coreResult();
+  const file = path.join(tempDir(t), 'result.json');
+  const run = { status: 0, stdout: '', stderr: '[deepread] Saved ' + JSON.stringify(file) + '.\n' };
+  const args = { run, file, source: fixtureProof(fs.readFileSync(SOURCE)), model: 'direct-model', args: [] };
+  fs.writeFileSync(file, JSON.stringify(result));
+  assert.throws(() => verifyCliRun(args), /direct DeepSeek route/);
+  const route = { provider: 'deepseek', model: 'observed-model', revision: null };
+  const usage = { inputTokens: 20, outputTokens: 10 };
+  result.evidence.modelCalls = result.evidence.modelCalls.map(item => ({ ...item, observation: { route, usage } }));
+  fs.writeFileSync(file, JSON.stringify(result));
+  const { proof, note: savedNote, savedJson } = verifyCliRun(args);
+  assert.equal(savedNote, result.note);
+  assert.equal(proof.delivery.status, 'saved');
+  assert.equal(proof.delivery.sha256, hashSourceBytes(Buffer.from(savedJson)));
+  assert.deepEqual(proof.modelCalls[0].route, route);
+  assert.deepEqual(proof.modelCalls[0].usage, usage);
+  assert.throws(() => verifyCliRun({ ...args, run: { ...run, stderr: '' } }), /did not confirm saving/);
+});
+
+test('the same version installed with different bytes cannot satisfy the candidate package proof', t => {
+  const root = tempDir(t);
+  const installed = path.join(root, 'node_modules', 'deep-read-summarize');
+  fs.mkdirSync(installed, { recursive: true });
+  const tarball = path.join(root, 'candidate.tgz');
+  fs.writeFileSync(tarball, 'packed bytes');
+  fs.writeFileSync(path.join(installed, 'package.json'), '{"name":"deep-read-summarize","version":"0.8.1"}');
+  const entry = path.join(installed, 'index.js');
+  fs.writeFileSync(entry, 'candidate code');
+  const candidate = { tarball, sha256: hashSourceBytes(fs.readFileSync(tarball)), packageTreeSha256: packageTreeSha256(installed) };
+  assert.equal(attestInstall(candidate, root), fs.realpathSync.native(installed));
+  fs.writeFileSync(entry, 'different code');
+  assert.throws(() => attestInstall(candidate, root), /differs from the candidate/);
+  fs.writeFileSync(tarball, 'changed packed bytes');
+  assert.throws(() => attestInstall(candidate, root), /tarball changed/);
+});
+
+test('unapproved or uncredentialed v1 smoke cases stay pending independently', () => {
+  assert.deepEqual(readiness({ live: false, key: undefined, needsDsh: true }), [
+    'authorization_required', 'missing_deepseek_api_key'
+  ]);
+  assert.deepEqual(readiness({ live: true, key: undefined, needsDsh: false }), ['missing_deepseek_api_key']);
+  assert.deepEqual(readiness({ live: true, key: true, needsDsh: true }), ['pinned_dsh_unavailable']);
+  assert.deepEqual(readiness({ live: true, key: true, needsDsh: false }), []);
 });

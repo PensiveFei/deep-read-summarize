@@ -10,10 +10,10 @@
     - id: deep-read-summarize
       name: 'deep-read-summarize'
 
-# All plugin config keys are optional. The plugin validates each one (wrong type
-# = warning + ignore, never a startup failure) and folds them into the default
-# args carried by the skill, so they become this profile's defaults.
+# Profile settings are optional. Workflow options become the skill's argument
+# defaults. The Core route is selected only in trusted plugin config.
 #   config:
+#     coreLocalText: false     # false uses the legacy workflow; true uses Core with the DSH managed model
 #     customParsersDir: './custom-parsers' # optional plugin-level parser directory (not a workflow option)
 #     outputDir: './output'      # where notes are written (default: ./output)
 #     tempDir: './.tmp'          # temp files for chunked content (default: ./.tmp)
@@ -38,6 +38,18 @@
 #     frontmatter: 'obsidian'    # obsidian | generic | minimal (default: obsidian)
 #                                #   generic swaps the keys Hugo reserves: type -> docType,
 #                                #   url -> sourceUrl, created -> date; minimal keeps four keys
+#
+# To select direct DeepSeek, replace coreLocalText with the mapping below in
+# the trusted profile's deep-read-summarize config. allowedSources lists exact
+# canonical absolute .txt/.md/.markdown file paths approved for this origin.
+#     coreLocalText:
+#       provider: deepseek
+#       model: deepseek-flash
+#       allowedOrigin: 'https://api.deepseek.com'
+#       allowedSources:
+#         - '/absolute/path/to/approved.md'
+# Set DEEPSEEK_API_KEY in the DSH process environment. Tool arguments and
+# skill defaults carry no credentials or egress policy.
 #
 # Idempotency is deliberately NOT a plugin config key: the workflow script runs
 # without a filesystem, so it cannot write a fingerprint record. Programmatic

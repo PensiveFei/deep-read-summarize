@@ -93,6 +93,53 @@ https://arxiv.org/abs/2307.09042
 
 </details>
 
+### 本地文本精读与 Node CLI
+
+从 0.9.0 起，DSH 和 Node CLI 共用 DeepRead Core。宿主负责读取来源、授权和交付，Model Provider 负责模型调用。将宿主从 DSH 换成 CLI 时可以继续使用同一个直连 DeepSeek Provider。在 DSH 内可独立切换托管和直连路线。共同入口处理单个本地 UTF-8 `.txt`、`.md` 或 `.markdown` 文件。
+
+| 宿主 | 精读 Provider | 启用方式 |
+| --- | --- | --- |
+| DSH headless | DSH 托管模型 | 在受信配置中设置 `coreLocalText: true` |
+| DSH headless | 直连 DeepSeek | 在受信配置中指定模型、官方地址和允许读取的文件 |
+| Node CLI | 直连 DeepSeek | 通过 `--provider deepseek` 选择模型服务 |
+
+DSH Desktop 新路径仍处于试验阶段。ChatGPT 和 Claude 宿主、独立的 OpenAI 和 Anthropic Provider 尚未支持。需要下载、格式解析或转写的来源在采用原有 workflow 的 DSH profile 中处理。
+
+**在 DSH 中启用。** 将插件安装到测试 profile，在该 profile 的插件配置中选择下面一种方式。默认使用原有 workflow。
+
+```yaml
+- id: deep-read-summarize
+  config:
+    coreLocalText: true
+```
+
+上例由 DSH 托管当前会话的模型。直连时改用下面的配置，将示例路径换成宿主解析后的实际绝对路径。允许列表逐个匹配文件，目标固定为 DeepSeek 官方地址。凭据从 DSH 进程环境的 `DEEPSEEK_API_KEY` 读取。
+
+```yaml
+- id: deep-read-summarize
+  config:
+    coreLocalText:
+      provider: deepseek
+      model: deepseek-flash
+      allowedOrigin: https://api.deepseek.com
+      allowedSources:
+        - /absolute/path/to/input.md
+```
+
+两条路线都使用现有的 `deep_read_summarize` 工具。完成精读时，Core 路径返回 `contractVersion: 1`、`modelProvider` 和笔记。看到 `delivery.status: "returned"` 后，由主代理把正文写到建议路径并核对文件。直连授权失败或缺少凭据时检查工具的 `error.code`。需要回退时设 `coreLocalText: false` 并重启该 profile，后续调用恢复原有 workflow，插件停止直连请求。
+
+**在 CLI 中使用。** 用 Node.js 18 或以上版本，在独立目录安装插件。先通过启动环境提供 `DEEPSEEK_API_KEY`，再用 `--provider deepseek` 明确授权将所选文件发送至 DeepSeek 官方地址。
+
+```bash
+npm install --no-save --ignore-scripts deep-read-summarize@0.9.0
+./node_modules/.bin/deepread --provider deepseek --format markdown ./input.md
+./node_modules/.bin/deepread --provider deepseek --format json --output ./note.json ./input.md
+```
+
+Windows 可运行 `node_modules/.bin/deepread.cmd`。省略 `--output` 时正文或 JSON 写到 stdout，进度、错误和保存确认写到 stderr。指定路径时父目录须已存在。默认保存需要文件系统允许创建硬链接，在受限环境可省略 `--output`，改用标准输出。同名文件默认保留，只有显式 `--overwrite` 才允许原子替换。参数错误、运行失败和 Ctrl+C 分别返回退出码 2、1 和 130。退出码 0 表示已交付，质量结论看 `qualityPassed` 或 Markdown 中的待核验提示。
+
+[查看候选验收与回退步骤](docs/RELEASE.md#core-v1-候选验收与回退)
+
 ## 结果能信到什么程度？
 
 工作流会规范化分块范围，程序检查格式和篇幅，独立核验代理读取取得的文本并给出分块与引文证据。插件工具入口还会在宿主侧读取本次原文，对照文件实际行数和第 4 节提取出的逐字引文；读取失败、原文变化或引文不匹配时不会标为通过。结果可通过 `qualityPassed`、`qualityChecks`、`qualityEvidence` 和 `citationVerification` 查看。

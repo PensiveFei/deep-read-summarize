@@ -50,8 +50,8 @@ function parseMetrics(stdout) {
 }
 
 /**
- * 把三次运行的结果变成判据。
- * 输入是 { name, status, stdout, outFile, outBytes, expectFail } 的数组，
+ * 根据各用例的退出码、产物和缓存行为判定是否通过。
+ * 两次转写产物都非空时，缓存用例的 identical 记录字节比较结果。
  * 输出 { ok, failures }。抽成纯函数是为了让断言本身可测（这里出错的代价是假绿）。
  */
 function judge(cases) {
@@ -79,6 +79,7 @@ function judge(cases) {
     if (c.expectCacheHit === false && metrics && metrics.cacheHit === true) {
       failures.push(c.name + '：期望真实转写，实际命中了缓存');
     }
+    if (c.identical === false) failures.push(c.name + '：两次输出内容不一致');
   }
   return { ok: failures.length === 0, failures: failures };
 }
@@ -144,11 +145,8 @@ function main() {
   const second = runTranscribe(speech, secondOut, []);
   const secondCase = Object.assign({ name: '缓存命中', expectCacheHit: true, outFile: secondOut }, second);
   printCase(secondCase);
-  if (first.outBytes > 0 && second.outBytes > 0 &&
-      fs.readFileSync(firstOut, 'utf8') !== fs.readFileSync(secondOut, 'utf8')) {
-    secondCase.identical = false;
-  } else {
-    secondCase.identical = true;
+  if (first.outBytes > 0 && second.outBytes > 0) {
+    secondCase.identical = fs.readFileSync(firstOut).equals(fs.readFileSync(secondOut));
   }
 
   console.log('\n[3/4] 10 秒静音 → 必须按设计失败，且不留下空文件');
@@ -184,7 +182,6 @@ function main() {
   }
 
   const report = judge(cases);
-  if (!secondCase.identical) report.failures.push('缓存命中：两次输出内容不一致');
   if (!report.ok) {
     for (const failure of report.failures) console.error('ASR: ' + failure);
     console.error('装配检查未通过。产物与日志在 ' + work + '（--keep 可保留，默认也会留着）');
