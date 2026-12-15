@@ -442,6 +442,42 @@ test('short single-line inputs keep Map commentary out of the draft without bypa
   assert.equal(result.citationVerification, 'mismatch');
 });
 
+test('a long opening line and its exception keep separate verbatim locators through review', async () => {
+  const lines = [
+    'The programme allows participants to borrow equipment and return it to any of the designated collection points on weekdays,',
+    'except on public holidays.'
+  ];
+  assert.ok(lines[0].length > 120);
+  const sha256 = require('node:crypto').createHash('sha256').update(lines.join('\n')).digest('hex');
+  const quotes = lines.map((s, i) => '> “' + s + '”（原文第 ' + (i + 1) + ' 行）');
+  const f = await setup({ typeHint: 'web', options: { maxChunks: 1, contextBudget: false }, generate(call) {
+    if (call.phase === 'map') return textReply(lines.join(' '));
+    if (call.phase === 'reduce') {
+      assert.match(call.messages[0].content, /逐字引文不跨行/);
+      for (const q of quotes) assert.ok(call.messages[1].content.includes(q));
+      return textReply(draftFrom(call, { citationLine: null, suffix: quotes.join('\n\n') }));
+    }
+    assert.match(call.messages[0].content, /sourceExcerpt.*一个非空行.*不拼接/);
+    return { status: 'completed', output: { kind: 'json', value: {
+      sourceChecked: true, coverage: true, citationsReal: true, terminologyConsistent: true, languageConsistent: true,
+      issues: [], chunkChecks: [{ chunkId: '1', startLine: 1, endLine: 2, sourceExcerpt: lines[0].slice(0, 12), covered: true }],
+      citationChecks: lines.map((s, i) => ({ chunkId: '1', startLine: i + 1, endLine: i + 1, quote: s,
+        sourceQuote: s, location: '原文第 ' + (i + 1) + ' 行', verified: true }))
+    } }, ...observation };
+  } });
+  f.ports.source = {
+    async acquire() { return { id: 'opening', sha256, lineCount: 2, status: 'complete' }; },
+    async readLines() { return { snapshotId: 'opening', sha256, complete: true,
+      lines: lines.map((text, index) => ({ number: index + 1, text })) }; },
+    async confirm() { return { snapshotIntact: true, inputStable: true }; }
+  };
+  const result = await f.read();
+  assert.equal(result.qualityPassed, true, result.issues?.join('\n') || result.error?.message);
+  assert.deepEqual(result.citations.map(row => row.location), [
+    { startLine: 1, endLine: 1 }, { startLine: 2, endLine: 2 }
+  ]);
+});
+
 test('transcript examples keep literal text and the physical line, including during repair', async () => {
   const quote = 'There is a ten-minute break between the sessions.';
   const rows = ['[00:00:00] Example workshop', '[00:00:12] ' + quote];
