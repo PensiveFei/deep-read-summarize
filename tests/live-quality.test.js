@@ -32,6 +32,22 @@ test('quality capture joins the untruncated tool result and rejects crossed samp
   assert.throws(() => receipt(stream, journal(modern), args, 'managed', 'other'), /snapshot/);
   assert.throws(() => receipt(stream, journal(modern), args, 'baseline'), /unexpected_core/);
   assert.throws(() => receipt(stream, journal(old), { ...args, type: 'web' }, 'baseline'), /arguments/);
+  for (const [actual, fields] of [
+    [{ ...args, input: 'a.txt', type: 'auto' }, ['input', 'type']],
+    [{ ...args, options: { ...OPTIONS, minWords: '1', resumeReads: undefined } }, ['options.minWords', 'options.resumeReads']],
+    [{ ...args, private_field: 'secret', options: { ...OPTIONS, private_setting: true } }, ['*', 'options.*']],
+    [{ ...args, options: null }, ['options']],
+    [null, ['arguments']]
+  ]) {
+    const wrong = journal(old);
+    wrong[0].data.arguments = JSON.stringify(actual);
+    assert.throws(() => receipt(stream, wrong, args, 'baseline'), err => {
+      assert.equal(failureReason(err), 'different_arguments');
+      assert.deepEqual(err.fields, fields);
+      assert.doesNotMatch(JSON.stringify(err), /private|secret|a\.txt/);
+      return true;
+    });
+  }
   assert.throws(() => receipt(stream.slice(1), journal(old), args, 'baseline'), /missing/);
   assert.throws(() => receipt(stream, journal({ ...old, note: '' }), args, 'baseline'), /missing_note/);
 });
