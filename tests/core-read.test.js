@@ -526,6 +526,50 @@ test('selected excerpts reach independent review with their exact source bytes a
   }
 });
 
+test('a short complete source grounds the final draft, with a budget fallback and independent claim review', async () => {
+  for (const mode of ['complete', 'partial', 'tight', 'minimal']) {
+    const f = await setup({
+      options: { maxChunks: 1 }, model: { contextWindow: 8192 },
+      countTokens: async call => {
+        const [system, user] = call.messages;
+        const extra = mode === 'tight' && user.content.includes('带物理行号的原文数据');
+        const detail = mode === 'minimal' && system.content.includes('均值与单次');
+        return { count: extra || detail ? 100000 : 100, kind: 'tokenizer' };
+      },
+      generate(call, _, next) {
+        if (call.phase === 'map') return textReply('A secondary interpretation.');
+        if (call.phase === 'verify') {
+          const value = reviewFrom(call);
+          value.issues = ['正文把没有记录的事项写成了不存在。'];
+          return { status: 'completed', output: { kind: 'json', value }, ...observation };
+        }
+        return next();
+      }
+    });
+    if (mode === 'partial') {
+      const get = f.ports.source.acquire;
+      const read = f.ports.source.readLines;
+      f.ports.source.acquire = async (...args) => ({ ...await get(...args), status: 'partial' });
+      f.ports.source.readLines = (snapshot, ...args) => read({ ...snapshot, status: 'complete' }, ...args);
+    }
+    const result = await f.read();
+    assert.equal(result.status, 'completed', mode + ': ' + result.error?.message);
+    const [system, user] = attempts(f, 'reduce')[0].messages;
+    assert.deepEqual(phases(f), ['map', 'reduce', 'verify']);
+    assert.ok(user.content.includes('A secondary interpretation.'));
+    assert.equal(user.content.includes('带物理行号的原文数据'), mode === 'complete');
+    if (mode === 'complete') {
+      assert.ok(user.content.includes(replay.LINES.map((line, i) => (i + 1) + ': ' + line).join('\n')));
+      assert.match(system.content, /未提及.*观察.*分组.*极差.*后续摘录/);
+    }
+    assert.equal(system.content.includes('均值与单次'), mode !== 'minimal');
+    assert.match(attempts(f, 'verify')[0].messages[0].content, /逐条复算.*否定范围.*因果/);
+    assert.equal(result.qualityPassed, false);
+    assert.match(result.issues.join('\n'), /没有记录的事项/);
+    assert.equal(result.citationVerification, 'verified');
+  }
+});
+
 test('detailed citation guidance cannot displace source text or force another verification call', async () => {
   const f = await setup({
     model: { contextWindow: 8192 },
