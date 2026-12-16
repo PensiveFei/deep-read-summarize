@@ -212,6 +212,30 @@ test('ordinary, mixed, malformed and nested text is never partially unescaped', 
   }
 });
 
+test('explicit spread contradictions fail even with verified citations and a positive review', async () => {
+  for (const [sentence, bad] of [
+    ['实测三者仅相差 1 摄氏度（18–20 ℃）。', true],
+    ['最大差值为 3.1 mm (-2.1 至 2.0 mm)', true],
+    ['极差是 0.2 秒（0.1–0.3 秒）', false],
+    ['最大温差为 2 °C（-1–1 ℃）', false],
+    ['相邻两者相差 1 ℃（18–20 ℃）', false],
+    ['极差为 20 毫米（1–3 厘米）', false],
+    ['读数为 12、13、14，另有三组数据。', false],
+    ['~~~\n最大温差为 1 ℃（0–9 ℃）\n~~~', false],
+    ['文中举例“最大温差为 1 ℃（0–9 ℃）”。', false]
+  ]) {
+    const f = await setup({ generate(call, _, next) {
+      if (call.phase === 'reduce') return textReply(draftFrom(call).replace(draftBody[3], sentence));
+      return next();
+    } });
+    const result = await f.read();
+    assert.equal(result.citationVerification, 'verified', sentence);
+    assert.equal(result.qualityPassed, !bad, sentence);
+    assert.equal(result.issues.some(issue => issue.includes('最大值减最小值')), bad, sentence);
+    assert.ok(result.note.includes(sentence));
+  }
+});
+
 test('a plausible review cannot pass a wrong physical locator or a fabricated chunk excerpt', async () => {
   const f = await setup({ model: { contextWindow: 8192 },
     generate(call, _, next) {
