@@ -344,6 +344,28 @@ test('v1 verification rejects old responses, false quality, and shifted physical
   assert.throws(() => verifyReading(correctButNotRequired, source, 'dsh-managed'), /missing the expected public-fixture/);
 });
 
+test('v1 smoke reports failed quality checks without publishing untrusted details or changing the verdict', async () => {
+  const result = await coreResult();
+  const source = fixtureProof(fs.readFileSync(SOURCE));
+  const secret = 'private-child-detail';
+  function rejected(change, categories) {
+    assert.throws(() => verifyReading({ ...result, ...change }, source, 'deepseek'), error =>
+      error.message === 'Core quality or source coverage did not pass (' + categories + ').');
+  }
+  rejected({ sourceStatus: secret }, 'source');
+  rejected({ coverageComplete: false, failedChunks: [secret] }, 'coverage, failed_chunks');
+  rejected({ failedChunks: null }, 'missing_chunk_receipt');
+  rejected({ qualityPassed: false, issues: [secret], citationVerification: secret }, 'quality, citations');
+  rejected({ qualityPassed: false, citationVerification: 'mismatch', note: secret,
+    issues: ['分块 1 的核验摘录与原文不符（' + secret + '）。', null] },
+  'quality, structure, citation_mismatch, excerpt');
+  rejected({ qualityPassed: false, issues: ['原文核验失败（verify / ' + secret + '）。'] }, 'quality, review');
+  rejected({ qualityPassed: false, issues: ['frontmatter 字段缺失或不符合本次模板：' + secret] }, 'quality, metadata');
+  rejected({ qualityPassed: false, issues: { message: secret } }, 'quality');
+  rejected({ qualityPassed: null, note: null, citationVerification: 'unverified' },
+    'quality, structure, citation_unverified');
+});
+
 test('v1 CLI requires a successful save receipt, direct model evidence and valid Core result JSON', async t => {
   const result = await coreResult();
   const file = path.join(tempDir(t), 'result.json');
