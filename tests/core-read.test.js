@@ -625,6 +625,7 @@ test('a short complete source grounds the final draft, with a budget fallback an
       assert.deepEqual(user.content.match(/^===== 块 .+$/gm),
         ['===== 块 1（原文行 1–' + replay.LINES.length + '） =====']);
       assert.match(system.content, /仅以.*原文.*限定/);
+      assert.match(system.content, /表格.*对象.*单位.*每组与合计/);
       assert.equal(user.content.includes('{{摘录A}} → '), mode === 'complete');
       assert.equal(user.content.includes('可以原样复制的短引文：'), mode === 'literal');
     }
@@ -632,11 +633,28 @@ test('a short complete source grounds the final draft, with a budget fallback an
       assert.match(system.content, /未提及.*观察.*分组.*极差.*后续摘录/);
     }
     assert.equal(system.content.includes('均值与单次'), mode !== 'minimal');
-    assert.match(attempts(f, 'verify')[0].messages[0].content, /逐条复算.*否定范围.*因果/);
+    assert.match(attempts(f, 'verify')[0].messages[0].content, /逐条复算.*每组与合计.*否定范围.*因果/);
     assert.equal(result.qualityPassed, false);
     assert.match(result.issues.join('\n'), /没有记录的事项/);
     assert.equal(result.citationVerification, 'verified');
   }
+});
+
+test('a valid citation cannot override a scope error in a table or trigger an unsolicited repair', async () => {
+  const issue = '表格把每组的数量写成了合计。';
+  const f = await setup({ options: { maxChunks: 1 }, model: { contextWindow: 8192 }, generate(call, _, next) {
+    if (call.phase === 'reduce') return textReply(draftFrom(call).replace('## 4. 引用',
+      '所有小组各有四条记录。\n\n| 指标 | 数量 |\n|---|---|\n| 各组合计 | 四条 |\n\n## 4. 引用'));
+    if (call.phase !== 'verify') return next();
+    assert.ok(call.messages[1].content.includes('| 各组合计 | 四条 |'));
+    const value = { ...reviewFrom(call), issues: [issue] };
+    return { status: 'completed', output: { kind: 'json', value }, ...observation };
+  } });
+  const result = await f.read();
+  assert.deepEqual(phases(f), ['map', 'reduce', 'verify']);
+  assert.equal(result.citationVerification, 'verified');
+  assert.equal(result.qualityPassed, false);
+  assert.ok(result.issues.includes(issue));
 });
 
 test('detailed citation guidance cannot displace source text or force another verification call', async () => {
