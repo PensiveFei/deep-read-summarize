@@ -469,7 +469,7 @@ test('a copied template placeholder fails even if the reviewer approves and cita
   const f = await setup({ model: { contextWindow: 8192 }, options: { requireCitations: false },
     generate(call, _, next) {
       if (call.phase !== 'reduce') return next();
-      return textReply(call.messages[1].content.split('模板：\n')[1].split('\n各块笔记：')[0]);
+      return textReply(call.messages[1].content.split('模板：\n')[1].split(/\n(?:各块笔记|带物理行号的原文数据)：/)[0]);
     } });
   const result = await f.read();
   assert.equal(result.status, 'completed');
@@ -551,17 +551,18 @@ test('selected excerpts reach independent review with their exact source bytes a
 });
 
 test('a short complete source grounds the final draft, with a budget fallback and independent claim review', async () => {
-  for (const mode of ['complete', 'partial', 'tight', 'minimal']) {
+  for (const mode of ['complete', 'partial', 'tight', 'minimal', 'literal', 'optional']) {
     const f = await setup({
-      options: { maxChunks: 1 }, model: { contextWindow: 8192 },
+      options: { maxChunks: 1, requireCitations: mode !== 'optional' }, model: { contextWindow: 8192 },
       countTokens: async call => {
         const [system, user] = call.messages;
+        if (mode === 'literal' && user.content.includes('{{摘录')) return { count: 100000, kind: 'tokenizer' };
         const extra = mode === 'tight' && user.content.includes('带物理行号的原文数据');
         const detail = mode === 'minimal' && system.content.includes('均值与单次');
         return { count: extra || detail ? 100000 : 100, kind: 'tokenizer' };
       },
       generate(call, _, next) {
-        if (call.phase === 'map') return textReply('A secondary interpretation.');
+        if (call.phase === 'map') return textReply('A secondary interpretation.\n可以原样复制的短引文：\n> invented.');
         if (call.phase === 'verify') {
           const value = reviewFrom(call);
           value.issues = ['正文把没有记录的事项写成了不存在。'];
@@ -580,10 +581,17 @@ test('a short complete source grounds the final draft, with a budget fallback an
     assert.equal(result.status, 'completed', mode + ': ' + result.error?.message);
     const [system, user] = attempts(f, 'reduce')[0].messages;
     assert.deepEqual(phases(f), ['map', 'reduce', 'verify']);
-    assert.ok(user.content.includes('A secondary interpretation.'));
-    assert.equal(user.content.includes('带物理行号的原文数据'), mode === 'complete');
-    if (mode === 'complete') {
+    const primary = ['complete', 'literal', 'optional'].includes(mode);
+    assert.equal(user.content.includes('A secondary interpretation.'), !primary);
+    assert.equal(user.content.includes('> invented.'), !primary);
+    assert.equal(user.content.includes('带物理行号的原文数据'), primary);
+    if (primary) {
       assert.ok(user.content.includes(replay.LINES.map((line, i) => (i + 1) + ': ' + line).join('\n')));
+      assert.match(system.content, /仅以.*原文.*限定/);
+      assert.equal(user.content.includes('{{摘录A}} → '), mode === 'complete');
+      assert.equal(user.content.includes('可以原样复制的短引文：'), mode === 'literal');
+    }
+    if (mode === 'complete') {
       assert.match(system.content, /未提及.*观察.*分组.*极差.*后续摘录/);
     }
     assert.equal(system.content.includes('均值与单次'), mode !== 'minimal');
@@ -948,6 +956,32 @@ test('Reduce can copy a literal excerpt with its original physical line', async 
     { quote, location: { startLine: 3, endLine: 3 }, status: 'verified' });
 });
 
+test('a brace-free blockquote selection requires one unambiguous whole-source offer in section four', () => {
+  const text = 'Only the author’s words.';
+  const source = ['', text, ''];
+  const literal = '> “' + text + '”（原文第 2 行）';
+  const tag = '> {{摘录A}}';
+  const offered = new Map([[tag, literal]]);
+  const short = '> 摘录A';
+  const heading = '# T\n## 4. 关键引用\n';
+  const render = (body, lines = source, choices = offered) =>
+    renderDraft(heading + body, ['---', 'title: T', '---'], lines, choices);
+  assert.ok(render(short).endsWith(literal));
+  assert.ok(render(short + '\r\n---\r\nEnd').endsWith(literal + '\r\n---\r\nEnd'));
+  assert.ok(render(short + '\n' + tag).endsWith(literal + '\n' + tag));
+  assert.ok(render(tag + '\n' + short).endsWith(literal + '\n' + short));
+  for (const body of ['摘录A', '> 摘录B', '> “摘录A”', short + '（原文第 5 行）', short + ' — more',
+    '~~~\n' + short + '\n~~~', '<template>\n' + short + '\n</template>', '## 5. 解读\n' + short]) {
+    assert.ok(render(body).endsWith(body));
+  }
+  assert.ok(render(short, source, new Map()).endsWith(short));
+  assert.ok(render(short, source, new Map([...offered, ['> {{摘录B}}', literal]])).endsWith(short));
+  assert.ok(render(short, ['Title', text]).endsWith(short));
+  assert.ok(render(short, [text]).endsWith(short));
+  const collision = '原文讨论摘录A的用法。';
+  assert.ok(render(short, [collision], new Map([[tag, '> “' + collision + '”（原文第 1 行）']])).endsWith(short));
+});
+
 test('only an exact whole-source alternative to an offered selection gets its physical line before review', async () => {
   const quote = 'The station’s afternoon reading was stable.';
   const bare = '> “' + quote + '”';
@@ -968,10 +1002,10 @@ test('only an exact whole-source alternative to an offered selection gets its ph
   assert.ok(render(bare, [quote, quote]).endsWith(bare));
   assert.ok(render(bare, [quote]).endsWith(bare));
   assert.ok(render(bare, lines, new Map()).endsWith(bare));
-  for (const altered of [false, true]) {
+  for (const [draft, altered] of [[bare, false], [bare, true], ['> 摘录A', false], ['> 摘录A', true]]) {
     const f = await setup({ options: { maxChunks: 1, contextBudget: false }, generate(call) {
       if (call.phase === 'map') return textReply('Reading recorded.');
-      if (call.phase === 'reduce') return textReply(draftFrom(call, { citationLine: null }).replace('无直接引文。', bare));
+      if (call.phase === 'reduce') return textReply(draftFrom(call, { citationLine: null }).replace('无直接引文。', draft));
       assert.equal(call.phase, 'verify');
       assert.ok(call.messages[1].content.includes(row));
       assert.ok(call.messages[0].content.includes('\\u2019'));
