@@ -397,6 +397,11 @@ test('v1 smoke reports failed quality checks without publishing untrusted detail
   rejected({ qualityPassed: false, issues: { message: secret } }, 'quality');
   rejected({ qualityPassed: null, note: null, citationVerification: 'unverified' },
     'quality, structure, citation_unverified');
+  rejected({ qualityPassed: false, citationVerification: 'unverified', citationReason: 'missing_evidence',
+    issues: ['关键引用缺少对应的原文核验记录：' + secret, '笔记中的引文缺少可核验的原文行号。'] },
+    'quality, citation_unverified, missing_evidence, missing_locator');
+  rejected({ qualityPassed: false, citationVerification: 'unverified', citationReason: secret, issues: [secret] },
+    'quality, citation_unverified');
 });
 
 test('v1 CLI requires a successful save receipt, direct model evidence and valid Core result JSON', async t => {

@@ -178,6 +178,10 @@ test('budgeted verification splits source ranges and reviews the whole draft in 
   const checks = attempts(f, 'verify');
   assert.deepEqual(checks.map(call => call.callId), ['verify-1', 'verify-2']);
   for (const call of checks) assert.match(call.messages[1].content, /## 4\. 引用/);
+  for (const call of checks) {
+    assert.match(call.messages[0].content, /仅核对本组原文/);
+    assert.doesNotMatch(call.messages[0].content, /逐字引用共/);
+  }
   assert.deepEqual(checks.flatMap(sourceBlocks).map(({ chunkId }) => chunkId), ['1', '2']);
 });
 
@@ -519,6 +523,46 @@ test('selected excerpts reach independent review with their exact source bytes a
     assert.ok(result.note.includes(literal));
     assert.equal(result.qualityPassed, verified, result.issues.join('\n'));
     assert.equal(result.citationVerification === 'verified', verified);
+  }
+});
+
+test('detailed citation guidance cannot displace source text or force another verification call', async () => {
+  const f = await setup({
+    model: { contextWindow: 8192 },
+    countTokens: async call => ({
+      count: call.phase === 'verify' && call.messages[0].content.includes('逐字引用共') ? 100000 : 100,
+      kind: 'tokenizer'
+    })
+  });
+  const result = await f.read();
+  const reviews = attempts(f, 'verify');
+  assert.equal(result.qualityPassed, true, result.issues.join('\n'));
+  assert.equal(reviews.length, 1);
+  assert.match(reviews[0].messages[0].content, /quote 照抄逐字引用列表/);
+  assert.equal(sourceBlocks(reviews[0]).at(-1).endLine, replay.LINES.length);
+});
+
+test('full review requests each citation separately and still rejects an omitted or negative check', async () => {
+  const text = replay.LINES[2].split('。')[0] + '。';
+  for (const omit of [false, true]) {
+    const f = await setup({ options: { contextBudget: false }, generate(call, _, next) {
+      if (call.phase === 'reduce') return textReply(draftFrom(call, { suffix: '> “' + text + '”（原文第 3 行）' }));
+      if (call.phase === 'verify') {
+        const value = reviewFrom(call);
+        const chunk = sourceBlocks(call).find(row => row.startLine <= 3 && row.endLine >= 3);
+        if (!omit) value.citationChecks.push({ chunkId: chunk.chunkId, startLine: 3, endLine: 3,
+          quote: text, sourceQuote: text, location: '原文第 3 行', verified: false });
+        return { status: 'completed', output: { kind: 'json', value }, ...observation };
+      }
+      return next();
+    } });
+    const result = await f.read();
+    const reviews = attempts(f, 'verify');
+    assert.equal(reviews.length, 1);
+    assert.match(reviews[0].messages[0].content, /逐字引用共 2 项.*逐项.*citationChecks/);
+    assert.equal(result.qualityPassed, false);
+    assert.equal(result.citationVerification, 'unverified');
+    assert.equal(result.evidence.citationEvidence.length, 1);
   }
 });
 
