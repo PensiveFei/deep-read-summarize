@@ -587,6 +587,8 @@ test('a short complete source grounds the final draft, with a budget fallback an
     assert.equal(user.content.includes('带物理行号的原文数据'), primary);
     if (primary) {
       assert.ok(user.content.includes(replay.LINES.map((line, i) => (i + 1) + ': ' + line).join('\n')));
+      assert.deepEqual(user.content.match(/^===== 块 .+$/gm),
+        ['===== 块 1（原文行 1–' + replay.LINES.length + '） =====']);
       assert.match(system.content, /仅以.*原文.*限定/);
       assert.equal(user.content.includes('{{摘录A}} → '), mode === 'complete');
       assert.equal(user.content.includes('可以原样复制的短引文：'), mode === 'literal');
