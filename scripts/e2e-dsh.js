@@ -108,13 +108,26 @@ function newestNote(dir) {
 // An editor may convert CRLF or add a single trailing newline.
 const normalizeSavedNote = text => text.replace(/\r\n/g, '\n').replace(/\n$/, '');
 
+// Only fixed receipt codes may cross into a public smoke report. Keep the
+// local explanation separate from paths, JSON parser errors and tool text.
+class SavedNoteError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
+function savedNoteFailureCode(error) {
+  return error instanceof SavedNoteError ? error.code : null;
+}
+
 function verifySavedNote(stdout, sessionsDir, savedNote, { details = false } = {}) {
   const events = stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
   const session = events[0];
   const final = events[events.length - 1];
   if (session.type !== 'session' || !/^session-[a-zA-Z0-9-]+$/.test(session.sessionId) ||
       final.type !== 'final' || final.sessionId !== session.sessionId || final.reason?.kind !== 'completed') {
-    throw new Error('缺少已完成的 DSH 主会话');
+    throw new SavedNoteError('incomplete_session', '缺少已完成的 DSH 主会话');
   }
 
   const pending = new Set();
@@ -127,7 +140,7 @@ function verifySavedNote(stdout, sessionsDir, savedNote, { details = false } = {
       completed.add(event.callId);
     }
   }
-  if (!completed.size) throw new Error('主会话没有成功调用 deep_read_summarize');
+  if (!completed.size) throw new SavedNoteError('missing_tool_call', '主会话没有成功调用 deep_read_summarize');
 
   // 每次运行使用全新的 DSH_HOME，只接受当前主会话唯一的持久化日志。
   const logs = [];
@@ -139,10 +152,10 @@ function verifySavedNote(stdout, sessionsDir, savedNote, { details = false } = {
       if (/^session(?:\.v\d+)?\.jsonl$/.test(file)) logs.push(path.join(dir, file));
     }
   }
-  if (logs.length !== 1) throw new Error('找不到唯一的主会话完整日志，无法核对落盘笔记');
+  if (logs.length !== 1) throw new SavedNoteError('missing_or_duplicate_journal', '找不到唯一的主会话完整日志，无法核对落盘笔记');
   const lines = fs.readFileSync(logs[0], 'utf8').trimEnd().split('\n');
   const header = JSON.parse(lines[0]);
-  if (header.type !== 'session' || header.id !== session.sessionId) throw new Error('持久化日志与主会话不符');
+  if (header.type !== 'session' || header.id !== session.sessionId) throw new SavedNoteError('journal_session_mismatch', '持久化日志与主会话不符');
   const expected = normalizeSavedNote(savedNote);
   let returnedNote = false;
   for (const line of lines.slice(1)) {
@@ -161,7 +174,8 @@ function verifySavedNote(stdout, sessionsDir, savedNote, { details = false } = {
         events, journal: lines.slice(1).map(row => JSON.parse(row)) };
     }
   }
-  throw new Error(returnedNote ? '落盘正文与工具返回的 note 不一致' : '主会话缺少匹配调用的完整成功结果');
+  if (returnedNote) throw new SavedNoteError('saved_note_mismatch', '落盘正文与工具返回的 note 不一致');
+  throw new SavedNoteError('missing_tool_result', '主会话缺少匹配调用的完整成功结果');
 }
 
 function packCandidate(directory, { env = process.env, offline = false } = {}) {
@@ -306,4 +320,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { PATCH, TASK, SOURCE, newestNote, verifySavedNote, normalizeSavedNote, packCandidate, plan, dshInvocation };
+module.exports = { PATCH, TASK, SOURCE, newestNote, verifySavedNote, savedNoteFailureCode, normalizeSavedNote, packCandidate, plan, dshInvocation };
