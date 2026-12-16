@@ -807,6 +807,9 @@ test('a tight budget or optional citations never authorizes an unoffered selecti
       generate(call, _, next) {
         if (call.phase !== 'reduce') return next();
         assert.ok(!call.messages[1].content.includes('{{摘录'));
+        assert.doesNotMatch(call.messages[0].content, /只写箭头左侧|摘录A/);
+        assert.match(call.messages[0].content, /逐字引文不跨行/);
+        if (requireCitations) assert.match(call.messages[1].content, /首条逐字引文：/);
         return textReply(draftFrom(call, { citationLine: null }).replace('无直接引文。', '> {{摘录A}}'));
       }
     });
@@ -885,7 +888,9 @@ test('short single-line inputs keep Map commentary out of the draft without bypa
   const f = await setup({ typeHint: 'book', options: { maxChunks: 1, contextBudget: false }, generate(call) {
     if (call.phase === 'map') return textReply(commentary);
     if (call.phase === 'reduce') {
-      assert.match(call.messages[0].content, /仅复制给定的一条逐字引文/);
+      assert.match(call.messages[0].content, /全文只有一行.*先选 \{\{摘录A\}\}.*只写箭头左侧/);
+      assert.doesNotMatch(call.messages[0].content, /每条写作|仅复制给定的一条逐字引文/);
+      assert.doesNotMatch(call.messages[1].content, /首条逐字引文：|必须标注原文行号/);
       assert.ok(call.messages[1].content.includes('> “' + quote + '”（原文第 2 行）'));
       assert.ok(!call.messages[1].content.includes(commentary));
       return textReply(draftFrom(call, { citationLine: null, suffix: '> “' + commentary + '”（原文第 2 行）' }));
@@ -920,7 +925,8 @@ test('a long opening line and its exception keep separate verbatim locators thro
   const f = await setup({ typeHint: 'web', options: { maxChunks: 1, contextBudget: false }, generate(call) {
     if (call.phase === 'map') return textReply(lines.join(' '));
     if (call.phase === 'reduce') {
-      assert.match(call.messages[0].content, /逐字引文不跨行/);
+      assert.match(call.messages[0].content, /至少选一项.*只写箭头左侧/);
+      assert.doesNotMatch(call.messages[0].content, /先选|每条写作/);
       for (const q of quotes) assert.ok(call.messages[1].content.includes(q));
       return textReply(draftFrom(call, { citationLine: null, suffix: quotes.join('\n\n') }));
     }
