@@ -125,7 +125,12 @@ jobs:
           retention-days: 14
 
   quality:
-    if: inputs.suite == 'corpus' || inputs.suite == 'candidate'
+    # Avoid paying for 32 more readings after a failed candidate smoke check.
+    # Standalone corpus runs intentionally skip v1-smoke.
+    needs: v1-smoke
+    if: >-
+      !cancelled() && (inputs.suite == 'corpus' ||
+      (inputs.suite == 'candidate' && needs.v1-smoke.result == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 55
     strategy:
