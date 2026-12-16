@@ -19,6 +19,22 @@ function body(note) {
   // Older deliveries inserted notices just inside the first fenced YAML
   // delimiter. Unwrap before deciding which two delimiters bound metadata.
   const view = unwrapRuledDraft(note.replace(/\r\n?/g, '\n'));
+  // Some archived failures treated a body between two Markdown rules as
+  // YAML and put the warnings immediately above the date. Keep the body
+  // verbatim for review. Reject ambiguous boundaries or leftover metadata.
+  const start = /^---[ \t]*\n(?=# 《[^\n]+》深度精读笔记\n+> \S[^\n]*\n+## 1\. \S)/.exec(view);
+  if (start) {
+    const text = view.slice(start[0].length);
+    const rule = /^---[ \t]*$/m.exec(text);
+    assert(rule, 'Unmasked note header');
+    const end = rule.index + rule[0].length;
+    const tail = text.slice(end).trim();
+    assert(tail.startsWith('> **质量提示') &&
+      /^\*笔记整理于 \d{4}-\d{2}-\d{2}\*$/.test(tail.replace(notices, '')), 'Unmasked note header');
+    const visible = text.slice(0, end).trimEnd();
+    assert(!/^[ \t]*(?:> \*\*质量提示|> 来源(?:状态|范围|限制)|[a-z][\w-]*:)/im.test(visible), 'Unmasked note header');
+    return visible;
+  }
   const unmasked = view.replace(header, '').trim().replace(notices, '');
   const content = decodeSerializedDraft(unmasked).replace(header, '')
     .replace(/^\*笔记整理于 [\d-]+\*\s*$/m, '').trim();
