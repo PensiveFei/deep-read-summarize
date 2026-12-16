@@ -9,7 +9,7 @@ const { test } = require('node:test');
 const { read } = require('../lib/core/read');
 const { hashSourceBytes } = require('../lib/source-proof');
 const replay = require('./fixtures/f03/replay.cjs');
-const { attestInstall, fixtureProof, packageTreeSha256, readiness, verifyCliRun, verifyDshRun, verifyReading } =
+const { attestInstall, fixtureProof, packageTreeSha256, readiness, smokeFailure, verifyCliRun, verifyDshRun, verifyReading } =
   require('../benchmarks/evaluation/live-smoke.cjs');
 
 const { PATCH, TASK, SOURCE, newestNote, verifySavedNote, plan } = require('../scripts/e2e-dsh');
@@ -319,6 +319,39 @@ test('v1 DSH rejects a missing tool call, a handwritten or altered note, and the
   assert.throws(() => verifyDshRun(dshEvidence(t, result, {
     toolArgs: { input: './other.md', type: 'auto', options: { lengthMode: 'concise', minWords: 1 } }
   })), /parent-session deep_read_summarize/);
+});
+
+test('public smoke diagnostics distinguish parent receipts without exporting rejected notes or session data', async t => {
+  const result = await coreResult();
+  const secret = 'private local text';
+  function rejected(input, expected) {
+    assert.throws(() => verifyDshRun(input), err => {
+      assert.equal(smokeFailure(err), 'DSH parent delivery failed (' + expected + ').');
+      return true;
+    });
+  }
+  rejected(dshEvidence(t, result, { diskNote: result.note + secret }), 'saved_note_mismatch');
+  rejected(dshEvidence(t, result, { omit: 'deep_read_summarize' }), 'missing_tool_call');
+  const input = dshEvidence(t, result);
+  rejected({ ...input, stdout: stream([], 'cancelled') }, 'incomplete_session');
+  rejected({ ...input, stdout: secret }, 'unreadable_session');
+  const log = path.join(input.sessions, 'project', sessionId, 'session.v4.jsonl');
+  const rows = fs.readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  function change(cb) {
+    const copy = structuredClone(rows);
+    cb(copy);
+    fs.writeFileSync(log, copy.map(row => JSON.stringify(row)).join('\n'));
+  }
+  change(r => { r[0].id = secret; });
+  rejected(input, 'journal_session_mismatch');
+  change(r => { r[2].data.message.content[0].text = JSON.stringify({ ok: false, error: secret }); });
+  rejected(input, 'missing_tool_result');
+  change(r => { r[3].data.arguments = secret; });
+  rejected(input, 'unreadable_tool_arguments');
+  fs.unlinkSync(log);
+  rejected(input, 'missing_or_duplicate_journal');
+  const unknown = Object.assign(new Error(secret), { code: 'saved_note_mismatch' });
+  assert.equal(smokeFailure(unknown), 'Runtime or delivery proof was invalid.');
 });
 
 test('v1 verification rejects old responses, false quality, and shifted physical lines even if reported verified', async () => {

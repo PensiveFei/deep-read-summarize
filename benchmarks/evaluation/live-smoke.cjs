@@ -13,7 +13,7 @@ const { createCitationCandidate, reviewCitationEvidence } = require('../../lib/c
 const { checkNoteStructure } = require('../../lib/core/note');
 const { decodeSourceBytes, hashSourceBytes } = require('../../lib/source-proof');
 const { DEEPSEEK_ORIGIN, DEEPSEEK_DEFAULT_MODEL } = require('../../lib/providers/deepseek');
-const { SOURCE, newestNote, verifySavedNote, normalizeSavedNote, packCandidate, dshInvocation } = require('../../scripts/e2e-dsh');
+const { SOURCE, newestNote, verifySavedNote, savedNoteFailureCode, normalizeSavedNote, packCandidate, dshInvocation } = require('../../scripts/e2e-dsh');
 const requiredCitations = require('../../tests/fixtures/f03/expected-citations.json');
 
 const ROOT = path.join(__dirname, '../..');
@@ -31,6 +31,12 @@ const CASES = [
 const READING_PHASES = ['classify', 'map', 'reduce', 'verify'];
 
 class SmokeError extends Error {}
+function smokeFailure(error) {
+  const code = savedNoteFailureCode(error);
+  if (code) return 'DSH parent delivery failed (' + code + ').';
+  return error instanceof SmokeError ? error.message : 'Runtime or delivery proof was invalid.';
+}
+
 function check(ok, message) {
   if (!ok) throw new SmokeError(message);
 }
@@ -182,7 +188,9 @@ function sessionTool({ events, journal }, name, after, matches) {
       event.surfaceOp === 'append' && event.data?.message?.toolCallId === callId &&
       !event.data.message.isError && !event.data.error);
     if (end < 0) continue;
-    const args = JSON.parse(raw);
+    let args;
+    try { args = JSON.parse(raw); }
+    catch { throw new SmokeError('DSH parent delivery failed (unreadable_tool_arguments).'); }
     if (matches(args, journal[end].data.meta, callId)) return { callId, args, stream, journal: end };
   }
   throw new SmokeError('Missing confirmed parent-session ' + name + ' call.');
@@ -220,7 +228,12 @@ function verifyDshRun({ stdout, sessions, work, source, provider, model, parentM
     'DSH did not create a regular Markdown note inside the isolated output directory.');
   const bytes = fs.readFileSync(file);
   const note = decodeSourceBytes(bytes);
-  const details = verifySavedNote(stdout, sessions, note, { details: true });
+  let details;
+  try { details = verifySavedNote(stdout, sessions, note, { details: true }); }
+  catch (error) {
+    if (savedNoteFailureCode(error)) throw error;
+    throw new SmokeError('DSH parent delivery failed (unreadable_session).');
+  }
   const { value, callId, sessionId } = details;
   check(samePath(work, details.events[0].cwd, work) && samePath(work, value.filePath, file) &&
     value.delivery?.status === 'returned', 'DSH session, tool receipt or output path does not match the isolated run.');
@@ -273,9 +286,10 @@ function dshPatch({ home, input, provider, model, parentModel }) {
 }
 
 const DSH_TASK = [
-  '必须调用 deep_read_summarize 精读 ./input.md。',
+  '只使用 deep_read_summarize、write、read。先调用一次 deep_read_summarize 精读 ./input.md。',
   '参数固定为 input="./input.md"、type="auto"、options={"lengthMode":"concise","minWords":1}。',
-  '只要工具返回非空 note 和 filePath，就必须用 write 工具将 note 原样写到 filePath，只写一次。即使有质量提示也要保存待核验笔记。',
+  '若缺少 note 或 filePath 就停止。只要返回非空 note 和 filePath，就必须用 write 将 note 原样写到 filePath，只写一次。即使有质量提示也要保存待核验笔记。',
+  'write 的 content 必须与解析后的 note 字符串完全一致，不得改写、补充或调整标点、空格和换行。',
   '用 read 工具从第 1 行读取整个已保存文件。保留所有内容和质量提示，最后报告路径。'
 ].join('');
 
@@ -426,7 +440,7 @@ function main(argv) {
             delivery: { ...proof.delivery, artifact: output }, ...(needsDsh ? { dshVersion: installedDsh } : {}) };
         } catch (error) {
           // Raw child output and session journals can contain private data.
-          return { ...request, status: 'failed', reason: error instanceof SmokeError ? error.message : 'Runtime or delivery proof was invalid.' };
+          return { ...request, status: 'failed', reason: smokeFailure(error) };
         }
       })
     };
@@ -450,4 +464,4 @@ if (require.main === module) {
 }
 
 module.exports = { attestInstall, fixtureProof, installEnvironment, makeCandidate, packageTreeSha256,
-  readiness, runCli, runDsh, verifyCliRun, verifyDshRun, verifyReading };
+  readiness, runCli, runDsh, smokeFailure, verifyCliRun, verifyDshRun, verifyReading };
