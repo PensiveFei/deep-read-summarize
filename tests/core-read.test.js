@@ -563,6 +563,54 @@ test('an offered excerpt can only be selected once, on its own line in section f
   assert.ok(render(h + tag, new Map()).endsWith(tag));
 });
 
+test('a code example in an HTML block or quote is neither a selection nor evidence', async () => {
+  const tag = '> {{摘录A}}';
+  for (const [open, close] of [['>~~~', '>~~~'], ['>\x60\x60\x60text', '>\x60\x60\x60'], ['<pre>', '</pre>'],
+    ['<textarea>', '</textarea>'], ['<code>', '</code>']]) {
+    const block = [open, tag, close].join('\n');
+    const f = await setup({ options: { contextBudget: false }, generate(call, _, next) {
+      return call.phase === 'reduce'
+        ? textReply(draftFrom(call, { citationLine: null }).replace('无直接引文。', block)) : next();
+    } });
+    const result = await f.read();
+    assert.ok(result.note.includes(block), open);
+    assert.equal(result.qualityPassed, false, open);
+    assert.deepEqual(result.citations, [], open);
+  }
+});
+
+test('escaped HTML and inline backticks cannot hide a visible invalid selection', async () => {
+  const ticks = '\x60'.repeat(3);
+  for (const [before, after] of [['\\<!--', '-->'], [ticks + 'inline' + ticks, ticks + '\n' + ticks + 'inside' + ticks + '\n' + ticks]]) {
+    const f = await setup({ options: { contextBudget: false }, generate(call, _, next) {
+      return call.phase === 'reduce' ? textReply(draftFrom(call, {
+        suffix: ['\n', before, '', '> {{摘录Z}}', '> “Unrelated.”（原文第 2 行）', '', after].join('\n')
+      })) : next();
+    } });
+    const result = await f.read();
+    assert.equal(result.qualityPassed, false, before);
+    assert.ok(result.issues.some(s => s.includes('摘录标记')), before);
+  }
+});
+
+test('excerpt selections use the same heading syntax as the structure checker', () => {
+  const tag = '> {{摘录A}}', literal = '> “Original”（原文第 1 行）';
+  for (const h of ['## 4、引用', '## 4．引用', '## 4 引用', '## 4. 引用']) {
+    const draft = '# T\n' + h + '\n> ~~~\n> {{摘录A}}\n\n' + tag;
+    const out = renderDraft(draft, [], ['Original'], new Map([[tag, literal]]));
+    assert.ok(out.endsWith('> ~~~\n> {{摘录A}}\n\n' + literal), h);
+  }
+});
+
+test('a visible unoffered selection in prose must fail even alongside valid evidence', async () => {
+  const f = await setup({ options: { requireCitations: false }, generate(call, _, next) {
+    return call.phase === 'reduce' ? textReply(draftFrom(call).replace('## 1. 概述', '## 1. 概述\n> {{摘录Z}}')) : next();
+  } });
+  const result = await f.read();
+  assert.equal(result.qualityPassed, false);
+  assert.ok(result.issues.some(s => s.includes('摘录标记')));
+});
+
 test('a tight budget or optional citations never authorizes an unoffered selection', async () => {
   for (const requireCitations of [true, false]) {
     const f = await setup({ options: { requireCitations }, model: { contextWindow: 8192 },
