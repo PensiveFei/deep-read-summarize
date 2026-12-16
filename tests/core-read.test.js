@@ -644,6 +644,37 @@ test('selection variants cannot be reused or hide a modifier or a different loca
   }
 });
 
+test('a complete menu echo binds both sides and consumes the selection once', () => {
+  const literal = '> “Original”（原文第 1 行）', tag = '> {{摘录A}}';
+  const h = '# T\n## 4. 关键引用\n';
+  const render = s => renderDraft(h + s, [], ['Original'], new Map([[tag, literal]]));
+  for (const start of [tag, '{{摘录A}}']) {
+    const exact = start + ' → ' + literal;
+    assert.ok(render(exact).endsWith(h + literal));
+    assert.ok(render(exact + '\n' + tag).endsWith(literal + '\n' + tag));
+    for (const bad of [exact.replace('Original', 'Changed'), exact.replace('1 行', '2 行'),
+      exact.replace('摘录A', '摘录B'), exact + '。', exact + '（原文第 2 行）']) {
+      assert.ok(render(bad).endsWith(h + bad));
+    }
+  }
+});
+
+test('a duplicate footer rule must enclose only unique selections before the trusted dated footer', () => {
+  const literal = '> “Original”（原文第 1 行）', tag = '> {{摘录A}}';
+  const h = '## 4. 关键引用', footer = '---\n*笔记整理于 2026-12-16*';
+  const render = body => renderDraft('# T\n' + body, ['---', 'date: 2026-12-16', '---'], ['Original'], new Map([[tag, literal]]));
+  const draft = [h, '---', '{{摘录A}}', footer].join('\n');
+  const expected = [h, '', literal, footer].join('\n');
+  for (const newline of ['\n', '\r\n']) {
+    assert.ok(render(draft.replace(/\n/g, newline)).endsWith(expected.replace(/\n/g, newline)));
+  }
+  for (const bad of [draft.replace('12-16', '12-15'), draft + '\n后记', draft.replace(footer, '---'),
+    draft.replace(footer, tag + '\n' + footer), draft.replace(footer, literal + '\n' + footer),
+    draft.replace(footer, '额外结论\n' + footer), draft.replace(h, '## 5. 其他')]) {
+    assert.ok(render(bad).endsWith(bad), bad);
+  }
+});
+
 test('only a misplaced trusted footer before a complete selection block in empty section four can move', () => {
   const rows = ['First source line.', 'Second source line.'];
   const a = '> “First source line.”（原文第 1 行）', b = '> “Second source line.”（原文第 2 行）';
@@ -677,6 +708,45 @@ test('a bare selection in hidden HTML never becomes a source quotation', async (
     // The existing scanner can flag quoted HTML attribute values as
     // unverified. None may supply evidence or expand the selected source.
     assert.ok(result.citations.every(c => c.status !== 'verified' && c.quote !== replay.QUOTE), open);
+  }
+});
+
+test('a multiline hidden container cannot supply the only citation, even as literal text', async () => {
+  for (const open of ['<div\n  hidden>', '<div id="x"\r\n  style=\r\n"display:none">', '<div\n    HIDDEN="hidden">',
+    '<div hidden>\n<div>content</div>', '<div style="visibility: hidden">\n<div>\n</div>']) {
+    for (const content of ['{{摘录A}}', '> {{摘录A}}', '> “' + replay.QUOTE + '”（原文第 1 行）']) {
+      const block = [open, content, '</div>'].join('\n');
+      const f = await setup({ options: { contextBudget: false }, generate(call, _, next) {
+        return call.phase === 'reduce'
+          ? textReply(draftFrom(call, { citationLine: null }).replace('无直接引文。', block)) : next();
+      } });
+      const result = await f.read();
+      assert.equal(result.qualityPassed, false, block);
+      assert.ok(result.note.includes(content), block);
+      assert.ok(result.citations.every(c => c.status !== 'verified'), block);
+    }
+  }
+});
+
+test('hidden markup leaves separate visible evidence intact', () => {
+  const tag = '> {{摘录A}}', literal = '> “Original”（原文第 1 行）';
+  const body = '# T\n## 4. 引用\n<div\n id="x" hidden>\n' + tag + '\n</div>\n<div\n class="info">\n';
+  const out = renderDraft(body + tag + '\n</div>', [], ['Original'], new Map([[tag, literal]]));
+  assert.ok(out.endsWith(body + literal + '\n</div>'));
+  const after = '\n<div\n  hidden>\n{{摘录B}}\n</div>';
+  const before = '# T\n## 4. 引用\n';
+  const offered = new Map([[tag, literal], ['> {{摘录B}}', '> “Second”（原文第 2 行）']]);
+  assert.ok(renderDraft(before + tag + after, [], ['Original', 'Second'], offered).endsWith(before + literal + after));
+});
+
+test('a visible styled block cannot hide an unsupported quote or an invalid selection', async () => {
+  for (const content of ['> “不存在的引文”（原文第 2 行）', '{{摘录Z}}']) {
+    const f = await setup({ options: { contextBudget: false }, generate(call, _, next) {
+      return call.phase === 'reduce'
+        ? textReply(draftFrom(call, { suffix: '<div style="color:red">\n' + content + '\n</div>' })) : next();
+    } });
+    const result = await f.read();
+    assert.equal(result.qualityPassed, false, content);
   }
 });
 
@@ -737,6 +807,9 @@ test('a tight budget or optional citations never authorizes an unoffered selecti
       generate(call, _, next) {
         if (call.phase !== 'reduce') return next();
         assert.ok(!call.messages[1].content.includes('{{摘录'));
+        assert.doesNotMatch(call.messages[0].content, /只写箭头左侧|摘录A/);
+        assert.match(call.messages[0].content, /逐字引文不跨行/);
+        if (requireCitations) assert.match(call.messages[1].content, /首条逐字引文：/);
         return textReply(draftFrom(call, { citationLine: null }).replace('无直接引文。', '> {{摘录A}}'));
       }
     });
@@ -815,7 +888,9 @@ test('short single-line inputs keep Map commentary out of the draft without bypa
   const f = await setup({ typeHint: 'book', options: { maxChunks: 1, contextBudget: false }, generate(call) {
     if (call.phase === 'map') return textReply(commentary);
     if (call.phase === 'reduce') {
-      assert.match(call.messages[0].content, /仅复制给定的一条逐字引文/);
+      assert.match(call.messages[0].content, /全文只有一行.*先选 \{\{摘录A\}\}.*只写箭头左侧/);
+      assert.doesNotMatch(call.messages[0].content, /每条写作|仅复制给定的一条逐字引文/);
+      assert.doesNotMatch(call.messages[1].content, /首条逐字引文：|必须标注原文行号/);
       assert.ok(call.messages[1].content.includes('> “' + quote + '”（原文第 2 行）'));
       assert.ok(!call.messages[1].content.includes(commentary));
       return textReply(draftFrom(call, { citationLine: null, suffix: '> “' + commentary + '”（原文第 2 行）' }));
@@ -850,7 +925,8 @@ test('a long opening line and its exception keep separate verbatim locators thro
   const f = await setup({ typeHint: 'web', options: { maxChunks: 1, contextBudget: false }, generate(call) {
     if (call.phase === 'map') return textReply(lines.join(' '));
     if (call.phase === 'reduce') {
-      assert.match(call.messages[0].content, /逐字引文不跨行/);
+      assert.match(call.messages[0].content, /至少选一项.*只写箭头左侧/);
+      assert.doesNotMatch(call.messages[0].content, /先选|每条写作/);
       for (const q of quotes) assert.ok(call.messages[1].content.includes(q));
       return textReply(draftFrom(call, { citationLine: null, suffix: quotes.join('\n\n') }));
     }
