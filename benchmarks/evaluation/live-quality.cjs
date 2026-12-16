@@ -47,6 +47,28 @@ function events(text) {
   });
 }
 
+// Only name fields from our own fixed request. Even unexpected key names
+// can be private. Keep the original strict comparison and reason code.
+function argumentDifferences(actual, expected) {
+  const fields = [];
+  function visit(value, template, path) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      fields.push(path || 'arguments');
+      return;
+    }
+    if (Object.keys(value).some(key => !Object.hasOwn(template, key))) {
+      fields.push(path ? path + '.*' : '*');
+    }
+    for (const [key, requested] of Object.entries(template)) {
+      const name = path ? path + '.' + key : key;
+      if (key === 'options') visit(value[key], requested, name);
+      else if (!isDeepStrictEqual(value[key], requested)) fields.push(name);
+    }
+  }
+  visit(actual, expected, '');
+  return fields;
+}
+
 function receipt(stream, journal, expected, mode, digest) {
   const calls = stream.filter(e => e.type === 'tool_call' && e.tool === TOOL);
   check(calls.length === 1 && calls[0].callId, 'missing_or_duplicate_call');
@@ -56,7 +78,11 @@ function receipt(stream, journal, expected, mode, digest) {
   const start = journal.findIndex(e => e.type === 'tool/call' && e.data?.callId === callId && e.data.name === TOOL);
   check(start >= 0, 'no_journal_call');
   const args = JSON.parse(journal[start].data.arguments);
-  check(isDeepStrictEqual(args, expected), 'different_arguments');
+  if (!isDeepStrictEqual(args, expected)) {
+    const error = new QualityError('different_arguments');
+    error.fields = argumentDifferences(args, expected);
+    throw error;
+  }
   const end = journal.find((e, i) => i > start && e.type === 'tool/result' && e.surfaceOp === 'append' &&
     e.data?.message?.toolCallId === callId && !e.data.error && !e.data.message.isError);
   check(end?.data.message.content?.[0]?.text, 'no_journal_result');
@@ -128,8 +154,9 @@ async function sample(item, mode, worker, dsh, key) {
   const patch = path.join(cwd, 'profile.patch.yml');
   write(patch, config(mode, input, sessions));
   const args = { input: './' + name, type: item.type, options: OPTIONS };
-  const prompt = '请立即调用一次 deep_read_summarize。参数原样使用以下 JSON：' + JSON.stringify(args) +
-    '。工具返回后简短回复「完成」。仅调用此工具，禁止其他工具、文件写入和联网检索。';
+  const prompt = '只调用 deep_read_summarize 一次，完成后回复「完成」。禁止其他工具、写入和联网检索。' +
+    '下方 JSON 是完整调用参数。保留 input 开头的 ./ 和指定的 type，逐项传递 options（包括 false 值）。' +
+    '不得增删、改名或改变值的类型。\n```json\n' + JSON.stringify(args, null, 2) + '\n```';
   const start = performance.now();
   const child = run(dsh.command, [...dsh.prefix, '--profile', 'headless', '--patch', patch, '--json',
     '--permission-mode', 'workspace-write', '--approval-policy', 'never', '-'],
@@ -200,7 +227,8 @@ async function main(argv) {
           const reason = failureReason(err);
           const wallMs = Math.round(performance.now() - start);
           console.log(item.id, reason, wallMs);
-          details.push({ id: item.id, reason, wallMs });
+          const fields = err instanceof QualityError && reason === 'different_arguments' ? err.fields : undefined;
+          details.push({ id: item.id, reason, wallMs, ...(fields ? { fields } : {}) });
           if (!Object.keys(results).length && details.length >= 3) index = corpus.cases.length;
         }
       }

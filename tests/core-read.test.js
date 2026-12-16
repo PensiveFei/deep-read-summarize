@@ -212,6 +212,30 @@ test('ordinary, mixed, malformed and nested text is never partially unescaped', 
   }
 });
 
+test('explicit spread contradictions fail even with verified citations and a positive review', async () => {
+  for (const [sentence, bad] of [
+    ['实测三者仅相差 1 摄氏度（18–20 ℃）。', true],
+    ['最大差值为 3.1 mm (-2.1 至 2.0 mm)', true],
+    ['极差是 0.2 秒（0.1–0.3 秒）', false],
+    ['最大温差为 2 °C（-1–1 ℃）', false],
+    ['相邻两者相差 1 ℃（18–20 ℃）', false],
+    ['极差为 20 毫米（1–3 厘米）', false],
+    ['读数为 12、13、14，另有三组数据。', false],
+    ['~~~\n最大温差为 1 ℃（0–9 ℃）\n~~~', false],
+    ['文中举例“最大温差为 1 ℃（0–9 ℃）”。', false]
+  ]) {
+    const f = await setup({ generate(call, _, next) {
+      if (call.phase === 'reduce') return textReply(draftFrom(call).replace(draftBody[3], sentence));
+      return next();
+    } });
+    const result = await f.read();
+    assert.equal(result.citationVerification, 'verified', sentence);
+    assert.equal(result.qualityPassed, !bad, sentence);
+    assert.equal(result.issues.some(issue => issue.includes('最大值减最小值')), bad, sentence);
+    assert.ok(result.note.includes(sentence));
+  }
+});
+
 test('a plausible review cannot pass a wrong physical locator or a fabricated chunk excerpt', async () => {
   const f = await setup({ model: { contextWindow: 8192 },
     generate(call, _, next) {
@@ -523,6 +547,50 @@ test('selected excerpts reach independent review with their exact source bytes a
     assert.ok(result.note.includes(literal));
     assert.equal(result.qualityPassed, verified, result.issues.join('\n'));
     assert.equal(result.citationVerification === 'verified', verified);
+  }
+});
+
+test('a short complete source grounds the final draft, with a budget fallback and independent claim review', async () => {
+  for (const mode of ['complete', 'partial', 'tight', 'minimal']) {
+    const f = await setup({
+      options: { maxChunks: 1 }, model: { contextWindow: 8192 },
+      countTokens: async call => {
+        const [system, user] = call.messages;
+        const extra = mode === 'tight' && user.content.includes('带物理行号的原文数据');
+        const detail = mode === 'minimal' && system.content.includes('均值与单次');
+        return { count: extra || detail ? 100000 : 100, kind: 'tokenizer' };
+      },
+      generate(call, _, next) {
+        if (call.phase === 'map') return textReply('A secondary interpretation.');
+        if (call.phase === 'verify') {
+          const value = reviewFrom(call);
+          value.issues = ['正文把没有记录的事项写成了不存在。'];
+          return { status: 'completed', output: { kind: 'json', value }, ...observation };
+        }
+        return next();
+      }
+    });
+    if (mode === 'partial') {
+      const get = f.ports.source.acquire;
+      const read = f.ports.source.readLines;
+      f.ports.source.acquire = async (...args) => ({ ...await get(...args), status: 'partial' });
+      f.ports.source.readLines = (snapshot, ...args) => read({ ...snapshot, status: 'complete' }, ...args);
+    }
+    const result = await f.read();
+    assert.equal(result.status, 'completed', mode + ': ' + result.error?.message);
+    const [system, user] = attempts(f, 'reduce')[0].messages;
+    assert.deepEqual(phases(f), ['map', 'reduce', 'verify']);
+    assert.ok(user.content.includes('A secondary interpretation.'));
+    assert.equal(user.content.includes('带物理行号的原文数据'), mode === 'complete');
+    if (mode === 'complete') {
+      assert.ok(user.content.includes(replay.LINES.map((line, i) => (i + 1) + ': ' + line).join('\n')));
+      assert.match(system.content, /未提及.*观察.*分组.*极差.*后续摘录/);
+    }
+    assert.equal(system.content.includes('均值与单次'), mode !== 'minimal');
+    assert.match(attempts(f, 'verify')[0].messages[0].content, /逐条复算.*否定范围.*因果/);
+    assert.equal(result.qualityPassed, false);
+    assert.match(result.issues.join('\n'), /没有记录的事项/);
+    assert.equal(result.citationVerification, 'verified');
   }
 });
 
@@ -878,6 +946,55 @@ test('Reduce can copy a literal excerpt with its original physical line', async 
   assert.equal(result.qualityPassed, true, result.issues.join('\n'));
   assert.deepEqual(result.citations.find(item => item.quote === quote),
     { quote, location: { startLine: 3, endLine: 3 }, status: 'verified' });
+});
+
+test('only an exact whole-source alternative to an offered selection gets its physical line before review', async () => {
+  const quote = 'The station’s afternoon reading was stable.';
+  const bare = '> “' + quote + '”';
+  const row = bare + '（原文第 2 行）';
+  const tag = '> {{摘录A}}';
+  const lines = ['', quote, ''];
+  const offered = new Map([[tag, row]]);
+  const heading = '# T\n## 4. 引用\n';
+  const render = (body, source = lines, choices = offered) =>
+    renderDraft(heading + body, ['---', 'title: T', '---'], source, choices);
+  assert.ok(render(bare).endsWith(row));
+  assert.ok(render(bare + '\n' + tag).endsWith(row + '\n' + tag));
+  assert.ok(render(tag + '\n' + bare).endsWith(row + '\n' + bare));
+  for (const draft of [bare.replace('’', "'"), bare + '（原文第 3 行）', bare.slice(0, -2) + '”',
+    '~~~\n' + bare + '\n~~~', '<template>\n' + bare + '\n</template>', '## 5. 其他\n' + bare]) {
+    assert.ok(render(draft).endsWith(draft));
+  }
+  assert.ok(render(bare, [quote, quote]).endsWith(bare));
+  assert.ok(render(bare, [quote]).endsWith(bare));
+  assert.ok(render(bare, lines, new Map()).endsWith(bare));
+  for (const altered of [false, true]) {
+    const f = await setup({ options: { maxChunks: 1, contextBudget: false }, generate(call) {
+      if (call.phase === 'map') return textReply('Reading recorded.');
+      if (call.phase === 'reduce') return textReply(draftFrom(call, { citationLine: null }).replace('无直接引文。', bare));
+      assert.equal(call.phase, 'verify');
+      assert.ok(call.messages[1].content.includes(row));
+      assert.ok(call.messages[0].content.includes('\\u2019'));
+      const copied = altered ? quote.replace('’', "'") : quote;
+      return textReply(JSON.stringify({
+        sourceChecked: true, coverage: true, citationsReal: true, terminologyConsistent: true, languageConsistent: true,
+        issues: [], chunkChecks: [{ chunkId: '1', startLine: 1, endLine: 3, sourceExcerpt: quote, covered: true }],
+        citationChecks: [{ chunkId: '1', startLine: 2, endLine: 2, quote: copied, sourceQuote: copied,
+          location: '原文第 2 行', verified: true }]
+      }).replaceAll('’', '\\u2019'));
+    } });
+    const sha256 = require('node:crypto').createHash('sha256').update(lines.join('\n')).digest('hex');
+    f.ports.source = {
+      async acquire() { return { id: 'excerpt', sha256, lineCount: 3, status: 'complete' }; },
+      async readLines() { return { snapshotId: 'excerpt', sha256, complete: true,
+        lines: lines.map((text, index) => ({ number: index + 1, text })) }; },
+      async confirm() { return { snapshotIntact: true, inputStable: true }; }
+    };
+    const result = await f.read();
+    assert.deepEqual(phases(f), ['map', 'reduce', 'verify']);
+    assert.equal(result.qualityPassed, !altered, result.issues.join('\n'));
+    assert.equal(result.citationVerification, altered ? 'unverified' : 'verified');
+  }
 });
 
 test('short single-line inputs keep Map commentary out of the draft without bypassing citation checks', async () => {
