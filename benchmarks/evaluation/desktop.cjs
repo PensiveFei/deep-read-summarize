@@ -4,9 +4,11 @@
 // This is a delivery receipt, never an assertion of GUI consent or host identity.
 const fs = require('node:fs');
 const path = require('node:path');
+const zlib = require('node:zlib');
 const { SOURCE, normalizeSavedNote } = require('../../scripts/e2e-dsh');
 const { hashSourceBytes, decodeSourceBytes } = require('../../lib/source-proof');
 const { fixtureProof, verifyReading } = require('./live-smoke.cjs');
+const MAX_BYTES = 32 * 1024 * 1024;
 
 function check(value, code) {
   if (!value) throw new Error(code);
@@ -18,8 +20,35 @@ function parse(s) {
 
 function readFile(file) {
   const st = fs.lstatSync(file);
-  check(st.isFile() && st.size > 0 && st.size <= 32 * 1024 * 1024, 'invalid_file');
+  check(st.isFile() && st.size > 0 && st.size <= MAX_BYTES, 'invalid_file');
   return fs.readFileSync(file);
+}
+
+// Desktop appends independent Zstandard frames. A single sync call can return
+// only the first frame, or a partial result if the input ended mid-frame.
+function readJournal(file) {
+  const stored = readFile(file);
+  if (!file.endsWith('.jsonl.zstd')) return { stored, journal: stored };
+  check(typeof zlib.zstdDecompressSync === 'function', 'zstd_unavailable');
+  // One extra byte lets us detect an unfinished last frame. A complete frame
+  // stops exactly at its boundary and must never consume the extra byte.
+  const input = Buffer.concat([stored, Buffer.alloc(1)]);
+  const chunks = [];
+  let offset = 0, remaining = MAX_BYTES;
+  while (offset < stored.length) {
+    check(remaining > 0, 'invalid_zstd_journal');
+    let frame;
+    try {
+      frame = zlib.zstdDecompressSync(input.subarray(offset), { info: true, maxOutputLength: remaining });
+    } catch { throw new Error('invalid_zstd_journal'); }
+    const count = frame.engine.bytesWritten;
+    check(Number.isSafeInteger(count) && count > 0 && count <= stored.length - offset, 'invalid_zstd_journal');
+    offset += count;
+    remaining -= frame.buffer.length;
+    if (frame.buffer.length) chunks.push(frame.buffer);
+  }
+  check(chunks.length > 0, 'invalid_zstd_journal');
+  return { stored, journal: Buffer.concat(chunks) };
 }
 
 function verifyDesktop(work, journalFile) {
@@ -37,7 +66,7 @@ function verifyDesktop(work, journalFile) {
   const matches = name => typeof name === 'string' && path.resolve(work, name) === file;
   const same = s => typeof s === 'string' && normalizeSavedNote(s) === normalizeSavedNote(decodeSourceBytes(saved));
 
-  const journal = readFile(journalFile);
+  const { stored, journal } = readJournal(journalFile);
   const [header, ...rows] = decodeSourceBytes(journal).trim().split(/\r?\n/).map(parse);
   check(header?.type === 'session' && /^session-[\w-]+$/.test(header.id) &&
     path.basename(path.dirname(journalFile)) === header.id && (!header.cwd || path.resolve(header.cwd) === work) &&
@@ -87,6 +116,7 @@ function verifyDesktop(work, journalFile) {
     same(lines.map(l => l.text).join('\n')), 'incomplete_readback');
 
   return { deliveryVerified: true, guiAuthorization: 'pending', hostVersion: 'pending', installedPackage: 'pending',
+    storedJournalSha256: hashSourceBytes(stored),
     sourceSha256: source.sha256, noteSha256: hashSourceBytes(saved), journalSha256: hashSourceBytes(journal),
     contractVersion: verified.contractVersion, provider: 'dsh-managed', verifiedCitations: verified.citations.length };
 }
@@ -102,4 +132,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { verifyDesktop };
+module.exports = { verifyDesktop, readJournal };

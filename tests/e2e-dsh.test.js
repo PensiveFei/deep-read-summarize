@@ -188,6 +188,42 @@ function dshEvidence(t, result, { omit, diskNote = result.note, toolArgs, reques
     provider: 'dsh-managed', model: 'parent-model', parentModel: 'parent-model' };
 }
 
+test('Desktop checks the entire compressed journal including any frames after a valid delivery', async t => {
+  const zlib = require('node:zlib');
+  const { verifyDesktop } = require('../benchmarks/evaluation/desktop.cjs');
+  const { work, sessions } = dshEvidence(t, await coreResult());
+  fs.copyFileSync(SOURCE, path.join(work, 'input.md'));
+  const file = path.join(sessions, 'project', sessionId, 'session.v4.jsonl');
+  const raw = fs.readFileSync(file);
+  const packed = file + '.zstd';
+  const verify = () => verifyDesktop(work, packed);
+  fs.writeFileSync(packed, 'corrupt');
+  if (!zlib.zstdDecompressSync) {
+    assert.throws(verify, /zstd_unavailable/);
+    return;
+  }
+  assert.throws(verify, /invalid_zstd_journal/);
+  const first = raw.indexOf(10) + 1;
+  const split = raw.findIndex(byte => byte >= 128) + 1;
+  assert.ok(split > first);
+  const frames = [raw.subarray(0, first), raw.subarray(first, split), raw.subarray(split)]
+    .map(bytes => zlib.zstdCompressSync(bytes));
+  const complete = Buffer.concat(frames);
+  fs.writeFileSync(packed, complete);
+  const proof = verify();
+  assert.equal(proof.journalSha256, hashSourceBytes(raw));
+  assert.equal(proof.storedJournalSha256, hashSourceBytes(complete));
+  assert.equal(proof.guiAuthorization, 'pending');
+  const duplicate = zlib.zstdCompressSync(raw.subarray(first, raw.indexOf(10, first) + 1));
+  fs.appendFileSync(packed, duplicate);
+  assert.throws(verify, /missing_or_duplicate_deep_read/);
+  const tail = zlib.zstdCompressSync('{}\n');
+  for (let i = 1; i < tail.length; i++) {
+    fs.writeFileSync(packed, Buffer.concat([complete, tail.subarray(0, i)]));
+    assert.throws(verify, /invalid_zstd_journal/);
+  }
+});
+
 test('Desktop journal verifies delivery only, without inferring GUI consent or printing private content', async t => {
   const { verifyDesktop } = require('../benchmarks/evaluation/desktop.cjs');
   const result = await coreResult();
