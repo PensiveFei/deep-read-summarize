@@ -105,10 +105,32 @@ function fixtureProof(bytes) {
   return { lines, sha256: hashSourceBytes(bytes) };
 }
 
+// The smoke report is public. Report only fixed categories, never the note,
+// model-supplied issues, raw status values or paths from a rejected result.
+function checkReadingQuality(result) {
+  const failed = [];
+  if (result.sourceStatus !== 'complete') failed.push('source');
+  if (result.coverageComplete !== true) failed.push('coverage');
+  if (!Array.isArray(result.failedChunks)) failed.push('missing_chunk_receipt');
+  else if (result.failedChunks.length) failed.push('failed_chunks');
+  if (result.qualityPassed !== true) {
+    failed.push('quality');
+    const structure = typeof result.note === 'string' && checkNoteStructure(result.note, { minWords: 1, fastMode: true });
+    if (!structure.formatComplete || !structure.lengthMet) failed.push('structure');
+    if (result.citationVerification === 'mismatch') failed.push('citation_mismatch');
+    else if (result.citationVerification === 'unverified') failed.push('citation_unverified');
+    else if (result.citationVerification !== 'verified') failed.push('citations');
+    const issues = Array.isArray(result.issues) ? result.issues.filter(item => typeof item === 'string') : [];
+    if (issues.some(issue => /^分块 \d+ 的核验摘录与原文不符/.test(issue))) failed.push('excerpt');
+    if (issues.some(issue => issue.startsWith('原文核验失败（verify / '))) failed.push('review');
+    if (issues.some(issue => issue.startsWith('frontmatter '))) failed.push('metadata');
+  }
+  if (failed.length) throw new SmokeError('Core quality or source coverage did not pass (' + failed.join(', ') + ').');
+}
+
 function verifyReading(result, source, provider) {
   check(result.status === 'completed' && result.contractVersion === V1_CONTRACT_VERSION, 'Core v1 did not complete.');
-  check(result.qualityPassed === true && result.coverageComplete === true && result.sourceStatus === 'complete' &&
-    Array.isArray(result.failedChunks) && result.failedChunks.length === 0, 'Core quality or source coverage did not pass.');
+  checkReadingQuality(result);
   check(result.evidence?.sourceSha256 === source.sha256 && result.evidence.sourceLineCount === source.lines.length,
     'The Core source snapshot does not match the public input.');
   check(result.citationVerification === 'verified' && Array.isArray(result.citations) &&
@@ -213,6 +235,7 @@ function verifyDshRun({ stdout, sessions, work, source, provider, model, parentM
   const reading = verifyReading({
     status: value.ok === true ? 'completed' : 'failed', contractVersion: value.contractVersion, qualityPassed: value.qualityPassed,
     sourceStatus: value.sourceStatus, coverageComplete: value.coverageComplete, failedChunks: data.failedChunkIds,
+    issues: value.qualityIssues,
     citations: data.citations, citationVerification: value.citationVerification?.status, note: value.note,
     evidence: { sourceSha256: data.sourceSha256, sourceLineCount: data.totalLines, modelCalls: data.modelCalls,
       citationEvidence: data.citationChecks?.map(({ quote, sourceQuote, startLine, endLine, verified }) =>
