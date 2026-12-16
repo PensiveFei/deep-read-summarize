@@ -5,7 +5,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
-## [0.9.0] — 待发布
+## [0.9.0] — 2026-12-16
 
 新增可选的本地文本精读和 Node CLI，DSH 默认工作流保持不变。
 
