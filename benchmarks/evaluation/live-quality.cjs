@@ -25,8 +25,20 @@ const TOOL = 'deep_read_summarize';
 const OPTIONS = { lengthMode: 'concise', minWords: 1, maxChunks: 4, readCache: false, resumeReads: false };
 const write = (file, obj) => fs.writeFileSync(file, JSON.stringify(obj, null, 2) + '\n', { flag: 'wx' });
 const run = promisify(execFile);
+class QualityError extends Error {}
 function check(ok, code) {
-  if (!ok) throw new Error(code);
+  if (!ok) throw new QualityError(code);
+}
+
+// Never relay child messages, stdout, command lines, paths or journal contents.
+function failureReason(err) {
+  if (err instanceof QualityError) return err.message;
+  if (err?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return 'dsh_output_limit';
+  if (err?.code === 'ETIMEDOUT' || (err?.killed && err.signal === 'SIGTERM')) return 'dsh_timeout';
+  if (err?.signal) return 'dsh_interrupted';
+  if (Number.isInteger(err?.code)) return 'dsh_nonzero_exit';
+  if (err instanceof SyntaxError) return 'invalid_json';
+  return 'runtime_error';
 }
 
 function events(text) {
@@ -128,7 +140,9 @@ async function sample(item, mode, worker, dsh, key) {
   const wallMs = Math.round(performance.now() - start);
   const stream = events(stdout);
   const session = stream.find(e => e.type === 'session');
-  check(session?.cwd === cwd && session.sessionId && fs.readFileSync(input).equals(bytes), 'source_changed');
+  check(session?.sessionId, 'missing_session');
+  check(session.cwd === cwd, 'wrong_workspace');
+  check(fs.readFileSync(input).equals(bytes), 'source_changed');
   const digest = sha(bytes);
   const { result, callId } = receipt(stream, readJournal(sessions, session.sessionId), args, mode, digest);
   const serialized = JSON.stringify(result);
@@ -174,6 +188,7 @@ async function main(argv) {
     async function collect(worker) {
       while (index < corpus.cases.length) {
         const item = corpus.cases[index++];
+        const start = performance.now();
         try {
           const { result, detail } = await sample(item, mode, worker, dsh, key);
           attestInstall(pkg, path.join(worker.home, 'profiles', 'headless'));
@@ -182,9 +197,10 @@ async function main(argv) {
           details.push(detail);
           console.log(item.id, 'note', detail.qualityPassed, detail.wallMs);
         } catch (err) {
-          const reason = /^[a-z_]{3,48}$/.test(err.message) ? err.message : 'runtime_error';
-          console.log(item.id, reason);
-          details.push({ id: item.id, reason });
+          const reason = failureReason(err);
+          const wallMs = Math.round(performance.now() - start);
+          console.log(item.id, reason, wallMs);
+          details.push({ id: item.id, reason, wallMs });
           if (!Object.keys(results).length && details.length >= 3) index = corpus.cases.length;
         }
       }
@@ -202,7 +218,7 @@ async function main(argv) {
 }
 
 if (require.main === module) main(process.argv.slice(2)).catch(err => {
-  console.error(/^[a-z_]{3,48}$/.test(err.message) ? err.message : 'Quality run could not finish.');
+  console.error(failureReason(err));
   process.exitCode = 2;
 });
-module.exports = { receipt, config, OPTIONS, DIGEST };
+module.exports = { receipt, config, failureReason, OPTIONS, DIGEST };
