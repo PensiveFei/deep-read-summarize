@@ -127,6 +127,12 @@ function checkReadingQuality(result) {
     else if (result.citationVerification === 'unverified') failed.push('citation_unverified');
     else if (result.citationVerification !== 'verified') failed.push('citations');
     const issues = Array.isArray(result.issues) ? result.issues.filter(item => typeof item === 'string') : [];
+    if (result.citationVerification === 'unverified') {
+      const reasons = ['missing_evidence', 'range_limit', 'source_unavailable', 'invalid_evidence', 'citation_limit'];
+      const reason = reasons.find(name => name === result.citationReason);
+      if (reason) failed.push(reason);
+      if (issues.includes('笔记中的引文缺少可核验的原文行号。')) failed.push('missing_locator');
+    }
     if (issues.some(issue => /^分块 \d+ 的核验摘录与原文不符/.test(issue))) failed.push('excerpt');
     if (issues.some(issue => issue.startsWith('原文核验失败（verify / '))) failed.push('review');
     if (issues.some(issue => issue.startsWith('frontmatter '))) failed.push('metadata');
@@ -249,7 +255,8 @@ function verifyDshRun({ stdout, sessions, work, source, provider, model, parentM
     status: value.ok === true ? 'completed' : 'failed', contractVersion: value.contractVersion, qualityPassed: value.qualityPassed,
     sourceStatus: value.sourceStatus, coverageComplete: value.coverageComplete, failedChunks: data.failedChunkIds,
     issues: value.qualityIssues,
-    citations: data.citations, citationVerification: value.citationVerification?.status, note: value.note,
+    citations: data.citations, citationVerification: value.citationVerification?.status,
+    citationReason: value.citationVerification?.reason, note: value.note,
     evidence: { sourceSha256: data.sourceSha256, sourceLineCount: data.totalLines, modelCalls: data.modelCalls,
       citationEvidence: data.citationChecks?.map(({ quote, sourceQuote, startLine, endLine, verified }) =>
         ({ quote, sourceQuote, range: verified === true ? { startLine, endLine } : null })) }
