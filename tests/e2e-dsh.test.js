@@ -329,6 +329,15 @@ test('CLI failure diagnostics distinguish process, reading and delivery errors w
   fails({ error: { code: 'ETIMEDOUT', message: secret } }, /timed out/);
   fails({ status: 2 }, /arguments/);
   fails({ stderr: secret + '\r\n[deepread] classify auth_failed. ' + secret + '\r\n' }, /classify \(auth_failed\)/);
+  const denied = '[deepread] classify policy_denied. ';
+  const balance = 'The DeepSeek account has insufficient balance.';
+  fails({ stderr: secret + '\n' + denied + balance + '\n' }, /classify \(policy_denied, provider request denied\)\.$/);
+  fails({ stderr: denied + 'A redirect from the fixed DeepSeek endpoint was refused.' }, /policy_denied, redirect refused/);
+  fails({ stderr: denied + 'The host has not authorized this source for DeepSeek.' }, /policy_denied, source not authorized/);
+  fails({ stderr: denied + 'The host did not authorize model access to the source.' }, /policy_denied, source not authorized/);
+  fails({ stderr: denied + 'The model declined the request.' }, /policy_denied, model declined/);
+  fails({ stderr: denied + balance + secret }, /classify \(policy_denied\)\.$/);
+  fails({ stderr: denied + secret + balance }, /classify \(policy_denied\)\.$/);
   fails({ stderr: '[deepread] secretstage auth_failed. ' + secret }, /exited unsuccessfully/);
   fails({ stderr: '[deepread] map secretcode. ' + secret }, /exited unsuccessfully/);
   fails({ stderr: '[deepread] Access to the output was denied.\n' }, /access the output/);

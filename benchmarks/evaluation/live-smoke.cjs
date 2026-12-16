@@ -275,7 +275,16 @@ function runDsh(candidate, { work, input, source, env, key, provider, model, par
   return verifyDshRun({ stdout: run.stdout, sessions: path.join(home, 'sessions'), work, source, provider, model, parentModel });
 }
 
-// Only emit known contract values. stderr can contain paths, source text or credentials.
+// Keep provider refusals distinct from local permissions and redirects. Match
+// complete, fixed contract messages only. Never copy stderr or billing details.
+const policyReasons = new Map([
+  ['The DeepSeek account has insufficient balance.', 'provider request denied'],
+  ['The host has not authorized this source for DeepSeek.', 'source not authorized'],
+  ['The host did not authorize model access to the source.', 'source not authorized'],
+  ['A redirect from the fixed DeepSeek endpoint was refused.', 'redirect refused'],
+  ['The model declined the request.', 'model declined']
+]);
+
 function cliFailure(run) {
   if (run.error?.code === 'ETIMEDOUT') return 'The installed CLI timed out.';
   if (run.error?.code === 'ENOBUFS') return 'The installed CLI exceeded the output limit.';
@@ -285,7 +294,9 @@ function cliFailure(run) {
   const last = (run.stderr || '').trimEnd().split(/\r?\n/).at(-1);
   const failure = /^\[deepread\] (?:(\w+) )?(\w+)\./.exec(last);
   if (failure && (!failure[1] || PHASES.includes(failure[1])) && ERROR_CODES.includes(failure[2])) {
-    return 'The installed CLI failed' + (failure[1] ? ' during ' + failure[1] : '') + ' (' + failure[2] + ').';
+    const reason = failure[2] === 'policy_denied' && policyReasons.get(last.slice(failure[0].length).trimStart());
+    return 'The installed CLI failed' + (failure[1] ? ' during ' + failure[1] : '') +
+      ' (' + failure[2] + (reason ? ', ' + reason : '') + ').';
   }
   if (last === '[deepread] Access to the output was denied.') return 'The CLI could not access the output file.';
   if (last === '[deepread] Could not write the output.') return 'The CLI could not write the output file.';
