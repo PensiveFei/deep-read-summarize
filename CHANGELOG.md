@@ -5,7 +5,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
-## [0.9.0] — 2026-12-15
+## [0.9.0] — 待发布
 
 新增可选的本地文本精读和 Node CLI，DSH 默认工作流保持不变。
 
@@ -13,8 +13,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - 新增 `deepread` 命令。输入单个 UTF-8 的 `.txt`、`.md` 或 `.markdown` 文件，输出 Markdown 或 JSON。同名文件默认保留，显式指定 `--overwrite` 才允许替换。
 - 按原文行号核对直接引文与分块摘录。处理模型把整篇笔记序列化或包在 Markdown 围栏中的情况，保留核验失败提示。修复转写结果长度相同但字节不同时的缓存评测误判。
 - 本版新增路径覆盖 DSH headless 与 Node CLI。DSH Desktop 新路径仍处于试验阶段。原有下载、解析和转写继续使用原工作流。运行时质检不代表已完成人工语义复核。
+- 精读短文本时，在预算允许的情况下将带行号的原文交给汇总模型，核对数字、否定范围、因果和实验条件。对正文中明确给出差值和区间的部分写法增加算术检查。整行逐字引文与唯一候选完全匹配时，可在独立核验前恢复物理行号。核验仍会拒绝被改写的标点。
 
-[配置、文件授权与示例](https://github.com/PensiveFei/deep-read-summarize/blob/v0.9.0/README.md#本地文本精读与-node-cli) · [迁移记录 #26](https://github.com/PensiveFei/deep-read-summarize/pull/26)
+### 人工评测
+
+据项目维护者确认，两位评审为 16 份短材料生成的 47 份笔记做了人工标注，其中 31 份来自 0.9.0 的早期候选，16 份来自 0.8.2 对照。每人完成 1,307 项基础判断，共 2,614 次，核对关键事实覆盖情况和笔记结论的原文依据。
+
+这批标注帮助定位了数字推导、否定范围和推断过度等问题。材料包括 12 份模拟文本和 4 份真实摘录，两位评审对部分结论有分歧。结果仅用于该批候选的回归分析，不能据此推断整体准确率或版本优劣。
+
+[配置、文件授权与示例](https://github.com/PensiveFei/deep-read-summarize/blob/main/README.md#本地文本精读与-node-cli) · [迁移记录 #26](https://github.com/PensiveFei/deep-read-summarize/pull/26)
 
 ## [0.8.2] — 2026-12-12
 

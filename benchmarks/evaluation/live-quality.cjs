@@ -25,14 +25,48 @@ const TOOL = 'deep_read_summarize';
 const OPTIONS = { lengthMode: 'concise', minWords: 1, maxChunks: 4, readCache: false, resumeReads: false };
 const write = (file, obj) => fs.writeFileSync(file, JSON.stringify(obj, null, 2) + '\n', { flag: 'wx' });
 const run = promisify(execFile);
+class QualityError extends Error {}
 function check(ok, code) {
-  if (!ok) throw new Error(code);
+  if (!ok) throw new QualityError(code);
+}
+
+// Never relay child messages, stdout, command lines, paths or journal contents.
+function failureReason(err) {
+  if (err instanceof QualityError) return err.message;
+  if (err?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return 'dsh_output_limit';
+  if (err?.code === 'ETIMEDOUT' || (err?.killed && err.signal === 'SIGTERM')) return 'dsh_timeout';
+  if (err?.signal) return 'dsh_interrupted';
+  if (Number.isInteger(err?.code)) return 'dsh_nonzero_exit';
+  if (err instanceof SyntaxError) return 'invalid_json';
+  return 'runtime_error';
 }
 
 function events(text) {
   return text.split(/\r?\n/).flatMap(line => {
     try { return [JSON.parse(line)]; } catch (_) { return []; }
   });
+}
+
+// Only name fields from our own fixed request. Even unexpected key names
+// can be private. Keep the original strict comparison and reason code.
+function argumentDifferences(actual, expected) {
+  const fields = [];
+  function visit(value, template, path) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      fields.push(path || 'arguments');
+      return;
+    }
+    if (Object.keys(value).some(key => !Object.hasOwn(template, key))) {
+      fields.push(path ? path + '.*' : '*');
+    }
+    for (const [key, requested] of Object.entries(template)) {
+      const name = path ? path + '.' + key : key;
+      if (key === 'options') visit(value[key], requested, name);
+      else if (!isDeepStrictEqual(value[key], requested)) fields.push(name);
+    }
+  }
+  visit(actual, expected, '');
+  return fields;
 }
 
 function receipt(stream, journal, expected, mode, digest) {
@@ -44,7 +78,11 @@ function receipt(stream, journal, expected, mode, digest) {
   const start = journal.findIndex(e => e.type === 'tool/call' && e.data?.callId === callId && e.data.name === TOOL);
   check(start >= 0, 'no_journal_call');
   const args = JSON.parse(journal[start].data.arguments);
-  check(isDeepStrictEqual(args, expected), 'different_arguments');
+  if (!isDeepStrictEqual(args, expected)) {
+    const error = new QualityError('different_arguments');
+    error.fields = argumentDifferences(args, expected);
+    throw error;
+  }
   const end = journal.find((e, i) => i > start && e.type === 'tool/result' && e.surfaceOp === 'append' &&
     e.data?.message?.toolCallId === callId && !e.data.error && !e.data.message.isError);
   check(end?.data.message.content?.[0]?.text, 'no_journal_result');
@@ -116,8 +154,9 @@ async function sample(item, mode, worker, dsh, key) {
   const patch = path.join(cwd, 'profile.patch.yml');
   write(patch, config(mode, input, sessions));
   const args = { input: './' + name, type: item.type, options: OPTIONS };
-  const prompt = '请立即调用一次 deep_read_summarize。参数原样使用以下 JSON：' + JSON.stringify(args) +
-    '。工具返回后简短回复「完成」。仅调用此工具，禁止其他工具、文件写入和联网检索。';
+  const prompt = '只调用 deep_read_summarize 一次，完成后回复「完成」。禁止其他工具、写入和联网检索。' +
+    '下方 JSON 是完整调用参数。保留 input 开头的 ./ 和指定的 type，逐项传递 options（包括 false 值）。' +
+    '不得增删、改名或改变值的类型。\n```json\n' + JSON.stringify(args, null, 2) + '\n```';
   const start = performance.now();
   const child = run(dsh.command, [...dsh.prefix, '--profile', 'headless', '--patch', patch, '--json',
     '--permission-mode', 'workspace-write', '--approval-policy', 'never', '-'],
@@ -128,7 +167,9 @@ async function sample(item, mode, worker, dsh, key) {
   const wallMs = Math.round(performance.now() - start);
   const stream = events(stdout);
   const session = stream.find(e => e.type === 'session');
-  check(session?.cwd === cwd && session.sessionId && fs.readFileSync(input).equals(bytes), 'source_changed');
+  check(session?.sessionId, 'missing_session');
+  check(session.cwd === cwd, 'wrong_workspace');
+  check(fs.readFileSync(input).equals(bytes), 'source_changed');
   const digest = sha(bytes);
   const { result, callId } = receipt(stream, readJournal(sessions, session.sessionId), args, mode, digest);
   const serialized = JSON.stringify(result);
@@ -174,6 +215,7 @@ async function main(argv) {
     async function collect(worker) {
       while (index < corpus.cases.length) {
         const item = corpus.cases[index++];
+        const start = performance.now();
         try {
           const { result, detail } = await sample(item, mode, worker, dsh, key);
           attestInstall(pkg, path.join(worker.home, 'profiles', 'headless'));
@@ -182,9 +224,11 @@ async function main(argv) {
           details.push(detail);
           console.log(item.id, 'note', detail.qualityPassed, detail.wallMs);
         } catch (err) {
-          const reason = /^[a-z_]{3,48}$/.test(err.message) ? err.message : 'runtime_error';
-          console.log(item.id, reason);
-          details.push({ id: item.id, reason });
+          const reason = failureReason(err);
+          const wallMs = Math.round(performance.now() - start);
+          console.log(item.id, reason, wallMs);
+          const fields = err instanceof QualityError && reason === 'different_arguments' ? err.fields : undefined;
+          details.push({ id: item.id, reason, wallMs, ...(fields ? { fields } : {}) });
           if (!Object.keys(results).length && details.length >= 3) index = corpus.cases.length;
         }
       }
@@ -202,7 +246,7 @@ async function main(argv) {
 }
 
 if (require.main === module) main(process.argv.slice(2)).catch(err => {
-  console.error(/^[a-z_]{3,48}$/.test(err.message) ? err.message : 'Quality run could not finish.');
+  console.error(failureReason(err));
   process.exitCode = 2;
 });
-module.exports = { receipt, config, OPTIONS, DIGEST };
+module.exports = { receipt, config, failureReason, OPTIONS, DIGEST };

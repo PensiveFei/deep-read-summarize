@@ -8,12 +8,12 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { execSync, spawnSync } = require('node:child_process');
 const { name: PACKAGE } = require('../../package.json');
-const { MODEL_PHASES, isLineRange } = require('../../lib/core/contracts');
+const { ERROR_CODES, PHASES, MODEL_PHASES, isLineRange } = require('../../lib/core/contracts');
 const { createCitationCandidate, reviewCitationEvidence } = require('../../lib/core/evidence');
 const { checkNoteStructure } = require('../../lib/core/note');
 const { decodeSourceBytes, hashSourceBytes } = require('../../lib/source-proof');
 const { DEEPSEEK_ORIGIN, DEEPSEEK_DEFAULT_MODEL } = require('../../lib/providers/deepseek');
-const { SOURCE, newestNote, verifySavedNote, normalizeSavedNote, packCandidate, dshInvocation } = require('../../scripts/e2e-dsh');
+const { SOURCE, newestNote, verifySavedNote, savedNoteFailureCode, normalizeSavedNote, packCandidate, dshInvocation } = require('../../scripts/e2e-dsh');
 const requiredCitations = require('../../tests/fixtures/f03/expected-citations.json');
 
 const ROOT = path.join(__dirname, '../..');
@@ -31,6 +31,12 @@ const CASES = [
 const READING_PHASES = ['classify', 'map', 'reduce', 'verify'];
 
 class SmokeError extends Error {}
+function smokeFailure(error) {
+  const code = savedNoteFailureCode(error);
+  if (code) return 'DSH parent delivery failed (' + code + ').';
+  return error instanceof SmokeError ? error.message : 'Runtime or delivery proof was invalid.';
+}
+
 function check(ok, message) {
   if (!ok) throw new SmokeError(message);
 }
@@ -105,10 +111,38 @@ function fixtureProof(bytes) {
   return { lines, sha256: hashSourceBytes(bytes) };
 }
 
+// The smoke report is public. Report only fixed categories, never the note,
+// model-supplied issues, raw status values or paths from a rejected result.
+function checkReadingQuality(result) {
+  const failed = [];
+  if (result.sourceStatus !== 'complete') failed.push('source');
+  if (result.coverageComplete !== true) failed.push('coverage');
+  if (!Array.isArray(result.failedChunks)) failed.push('missing_chunk_receipt');
+  else if (result.failedChunks.length) failed.push('failed_chunks');
+  if (result.qualityPassed !== true) {
+    failed.push('quality');
+    const structure = typeof result.note === 'string' && checkNoteStructure(result.note, { minWords: 1, fastMode: true });
+    if (!structure.formatComplete || !structure.lengthMet) failed.push('structure');
+    if (result.citationVerification === 'mismatch') failed.push('citation_mismatch');
+    else if (result.citationVerification === 'unverified') failed.push('citation_unverified');
+    else if (result.citationVerification !== 'verified') failed.push('citations');
+    const issues = Array.isArray(result.issues) ? result.issues.filter(item => typeof item === 'string') : [];
+    if (result.citationVerification === 'unverified') {
+      const reasons = ['missing_evidence', 'range_limit', 'source_unavailable', 'invalid_evidence', 'citation_limit'];
+      const reason = reasons.find(name => name === result.citationReason);
+      if (reason) failed.push(reason);
+      if (issues.includes('笔记中的引文缺少可核验的原文行号。')) failed.push('missing_locator');
+    }
+    if (issues.some(issue => /^分块 \d+ 的核验摘录与原文不符/.test(issue))) failed.push('excerpt');
+    if (issues.some(issue => issue.startsWith('原文核验失败（verify / '))) failed.push('review');
+    if (issues.some(issue => issue.startsWith('frontmatter '))) failed.push('metadata');
+  }
+  if (failed.length) throw new SmokeError('Core quality or source coverage did not pass (' + failed.join(', ') + ').');
+}
+
 function verifyReading(result, source, provider) {
   check(result.status === 'completed' && result.contractVersion === V1_CONTRACT_VERSION, 'Core v1 did not complete.');
-  check(result.qualityPassed === true && result.coverageComplete === true && result.sourceStatus === 'complete' &&
-    Array.isArray(result.failedChunks) && result.failedChunks.length === 0, 'Core quality or source coverage did not pass.');
+  checkReadingQuality(result);
   check(result.evidence?.sourceSha256 === source.sha256 && result.evidence.sourceLineCount === source.lines.length,
     'The Core source snapshot does not match the public input.');
   check(result.citationVerification === 'verified' && Array.isArray(result.citations) &&
@@ -160,7 +194,9 @@ function sessionTool({ events, journal }, name, after, matches) {
       event.surfaceOp === 'append' && event.data?.message?.toolCallId === callId &&
       !event.data.message.isError && !event.data.error);
     if (end < 0) continue;
-    const args = JSON.parse(raw);
+    let args;
+    try { args = JSON.parse(raw); }
+    catch { throw new SmokeError('DSH parent delivery failed (unreadable_tool_arguments).'); }
     if (matches(args, journal[end].data.meta, callId)) return { callId, args, stream, journal: end };
   }
   throw new SmokeError('Missing confirmed parent-session ' + name + ' call.');
@@ -198,7 +234,12 @@ function verifyDshRun({ stdout, sessions, work, source, provider, model, parentM
     'DSH did not create a regular Markdown note inside the isolated output directory.');
   const bytes = fs.readFileSync(file);
   const note = decodeSourceBytes(bytes);
-  const details = verifySavedNote(stdout, sessions, note, { details: true });
+  let details;
+  try { details = verifySavedNote(stdout, sessions, note, { details: true }); }
+  catch (error) {
+    if (savedNoteFailureCode(error)) throw error;
+    throw new SmokeError('DSH parent delivery failed (unreadable_session).');
+  }
   const { value, callId, sessionId } = details;
   check(samePath(work, details.events[0].cwd, work) && samePath(work, value.filePath, file) &&
     value.delivery?.status === 'returned', 'DSH session, tool receipt or output path does not match the isolated run.');
@@ -213,7 +254,9 @@ function verifyDshRun({ stdout, sessions, work, source, provider, model, parentM
   const reading = verifyReading({
     status: value.ok === true ? 'completed' : 'failed', contractVersion: value.contractVersion, qualityPassed: value.qualityPassed,
     sourceStatus: value.sourceStatus, coverageComplete: value.coverageComplete, failedChunks: data.failedChunkIds,
-    citations: data.citations, citationVerification: value.citationVerification?.status, note: value.note,
+    issues: value.qualityIssues,
+    citations: data.citations, citationVerification: value.citationVerification?.status,
+    citationReason: value.citationVerification?.reason, note: value.note,
     evidence: { sourceSha256: data.sourceSha256, sourceLineCount: data.totalLines, modelCalls: data.modelCalls,
       citationEvidence: data.citationChecks?.map(({ quote, sourceQuote, startLine, endLine, verified }) =>
         ({ quote, sourceQuote, range: verified === true ? { startLine, endLine } : null })) }
@@ -250,9 +293,10 @@ function dshPatch({ home, input, provider, model, parentModel }) {
 }
 
 const DSH_TASK = [
-  '必须调用 deep_read_summarize 精读 ./input.md。',
+  '只使用 deep_read_summarize、write、read。先调用一次 deep_read_summarize 精读 ./input.md。',
   '参数固定为 input="./input.md"、type="auto"、options={"lengthMode":"concise","minWords":1}。',
-  '只要工具返回非空 note 和 filePath，就必须用 write 工具将 note 原样写到 filePath，只写一次。即使有质量提示也要保存待核验笔记。',
+  '若缺少 note 或 filePath 就停止。只要返回非空 note 和 filePath，就必须用 write 将 note 原样写到 filePath，只写一次。即使有质量提示也要保存待核验笔记。',
+  'write 的 content 必须与解析后的 note 字符串完全一致，不得改写、补充或调整标点、空格和换行。',
   '用 read 工具从第 1 行读取整个已保存文件。保留所有内容和质量提示，最后报告路径。'
 ].join('');
 
@@ -275,12 +319,45 @@ function runDsh(candidate, { work, input, source, env, key, provider, model, par
   return verifyDshRun({ stdout: run.stdout, sessions: path.join(home, 'sessions'), work, source, provider, model, parentModel });
 }
 
+// Keep provider refusals distinct from local permissions and redirects. Match
+// complete, fixed contract messages only. Never copy stderr or billing details.
+const policyReasons = new Map([
+  ['The DeepSeek account has insufficient balance.', 'provider request denied'],
+  ['The host has not authorized this source for DeepSeek.', 'source not authorized'],
+  ['The host did not authorize model access to the source.', 'source not authorized'],
+  ['A redirect from the fixed DeepSeek endpoint was refused.', 'redirect refused'],
+  ['The model declined the request.', 'model declined']
+]);
+
+function cliFailure(run) {
+  if (run.error?.code === 'ETIMEDOUT') return 'The installed CLI timed out.';
+  if (run.error?.code === 'ENOBUFS') return 'The installed CLI exceeded the output limit.';
+  if (run.error) return 'Could not launch the installed CLI.';
+  if (run.signal || run.status === 130) return 'The installed CLI was interrupted.';
+  if (run.status === 2) return 'The installed CLI rejected its arguments.';
+  const last = (run.stderr || '').trimEnd().split(/\r?\n/).at(-1);
+  const failure = /^\[deepread\] (?:(\w+) )?(\w+)\./.exec(last);
+  if (failure && (!failure[1] || PHASES.includes(failure[1])) && ERROR_CODES.includes(failure[2])) {
+    const reason = failure[2] === 'policy_denied' && policyReasons.get(last.slice(failure[0].length).trimStart());
+    return 'The installed CLI failed' + (failure[1] ? ' during ' + failure[1] : '') +
+      ' (' + failure[2] + (reason ? ', ' + reason : '') + ').';
+  }
+  if (last === '[deepread] Access to the output was denied.') return 'The CLI could not access the output file.';
+  if (last === '[deepread] Could not write the output.') return 'The CLI could not write the output file.';
+  if (last.startsWith('[deepread] Output path already exists.')) return 'The CLI encountered an existing output file.';
+  return 'The installed CLI exited unsuccessfully.';
+}
+
 function verifyCliRun({ run, file, source, model, args }) {
-  check(run.status === 0 && run.stdout === '' && run.stderr.split(/\r?\n/).includes('[deepread] Saved ' + JSON.stringify(file) + '.') &&
-    fs.existsSync(file) && fs.lstatSync(file).isFile(), 'The installed CLI did not confirm saving the requested JSON result.');
+  if (run.status !== 0 || run.signal || run.error) throw new SmokeError(cliFailure(run));
+  check(run.stdout === '', 'The CLI wrote to stdout in file mode.');
+  check(run.stderr?.split(/\r?\n/).includes('[deepread] Saved ' + JSON.stringify(file) + '.'),
+    'The installed CLI did not confirm saving the requested JSON result.');
+  check(fs.existsSync(file) && fs.lstatSync(file).isFile(), 'The CLI save receipt has no matching result file.');
   const bytes = fs.readFileSync(file);
   const savedJson = decodeSourceBytes(bytes);
-  const result = JSON.parse(savedJson);
+  let result;
+  try { result = JSON.parse(savedJson); } catch { throw new SmokeError('The saved CLI result is not valid JSON.'); }
   const reading = verifyReading(result, source, 'deepseek');
   return { note: result.note, savedJson, proof: { ...reading,
     modelProvider: { id: 'deepseek', target: { mode: 'direct', origin: DEEPSEEK_ORIGIN }, requestedModel: model },
@@ -370,7 +447,7 @@ function main(argv) {
             delivery: { ...proof.delivery, artifact: output }, ...(needsDsh ? { dshVersion: installedDsh } : {}) };
         } catch (error) {
           // Raw child output and session journals can contain private data.
-          return { ...request, status: 'failed', reason: error instanceof SmokeError ? error.message : 'Runtime or delivery proof was invalid.' };
+          return { ...request, status: 'failed', reason: smokeFailure(error) };
         }
       })
     };
@@ -394,4 +471,4 @@ if (require.main === module) {
 }
 
 module.exports = { attestInstall, fixtureProof, installEnvironment, makeCandidate, packageTreeSha256,
-  readiness, runCli, runDsh, verifyCliRun, verifyDshRun, verifyReading };
+  readiness, runCli, runDsh, smokeFailure, verifyCliRun, verifyDshRun, verifyReading };

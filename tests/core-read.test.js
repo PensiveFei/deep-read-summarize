@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { read } = require('../lib/core/read');
-const { decodeSerializedDraft, unwrapRuledDraft } = require('../lib/core/note');
+const { decodeSerializedDraft, unwrapRuledDraft, renderDraft } = require('../lib/core/note');
 const replay = require('./fixtures/f03/replay.cjs');
 
 const SOURCE_SHA256 = 'e262ea1f470478134fc6268395ed10802837f490465f452e4c4eed96000a8234';
@@ -178,6 +178,10 @@ test('budgeted verification splits source ranges and reviews the whole draft in 
   const checks = attempts(f, 'verify');
   assert.deepEqual(checks.map(call => call.callId), ['verify-1', 'verify-2']);
   for (const call of checks) assert.match(call.messages[1].content, /## 4\. 引用/);
+  for (const call of checks) {
+    assert.match(call.messages[0].content, /仅核对本组原文/);
+    assert.doesNotMatch(call.messages[0].content, /逐字引用共/);
+  }
   assert.deepEqual(checks.flatMap(sourceBlocks).map(({ chunkId }) => chunkId), ['1', '2']);
 });
 
@@ -205,6 +209,30 @@ test('ordinary, mixed, malformed and nested text is never partially unescaped', 
     JSON.stringify('---\ntitle: "Test"\n---\nno heading'), json.replace('Test', '\\x'),
     json.replace('Test', '\\u0054est'), JSON.stringify('# Test\nHello')]) {
     assert.equal(decodeSerializedDraft(raw), raw);
+  }
+});
+
+test('explicit spread contradictions fail even with verified citations and a positive review', async () => {
+  for (const [sentence, bad] of [
+    ['实测三者仅相差 1 摄氏度（18–20 ℃）。', true],
+    ['最大差值为 3.1 mm (-2.1 至 2.0 mm)', true],
+    ['极差是 0.2 秒（0.1–0.3 秒）', false],
+    ['最大温差为 2 °C（-1–1 ℃）', false],
+    ['相邻两者相差 1 ℃（18–20 ℃）', false],
+    ['极差为 20 毫米（1–3 厘米）', false],
+    ['读数为 12、13、14，另有三组数据。', false],
+    ['~~~\n最大温差为 1 ℃（0–9 ℃）\n~~~', false],
+    ['文中举例“最大温差为 1 ℃（0–9 ℃）”。', false]
+  ]) {
+    const f = await setup({ generate(call, _, next) {
+      if (call.phase === 'reduce') return textReply(draftFrom(call).replace(draftBody[3], sentence));
+      return next();
+    } });
+    const result = await f.read();
+    assert.equal(result.citationVerification, 'verified', sentence);
+    assert.equal(result.qualityPassed, !bad, sentence);
+    assert.equal(result.issues.some(issue => issue.includes('最大值减最小值')), bad, sentence);
+    assert.ok(result.note.includes(sentence));
   }
 });
 
@@ -335,6 +363,96 @@ test('a formatted review quote must agree with the note, physical row and origin
   }
 });
 
+test('a reviewer may append a correct locator without copying the quotation marks', async t => {
+  for (const mode of ['exact', 'wrong line', 'wrong source', 'rejected', 'extra text', 'unclear prefix', 'line break']) {
+    await t.test(mode, async () => {
+      const f = await setup({ model: { contextWindow: 8192 }, async generate(call, _, next) {
+        const reply = await next();
+        if (call.phase !== 'verify') return reply;
+        const row = reply.output.value.citationChecks[0];
+        row.quote += (mode === 'line break' ? '\n' : '') + '（原文第 ' + (mode === 'wrong line' ? 2 : 1) + ' 行）';
+        if (mode === 'rejected') row.verified = false;
+        if (mode === 'wrong source') row.sourceQuote = '不同的原文';
+        if (mode === 'extra text') row.quote += '另有结论';
+        if (mode === 'unclear prefix') row.quote = '1: ' + row.quote;
+        Object.freeze(row);
+        return reply;
+      } });
+      const result = await f.read();
+      assert.equal(result.status, 'completed');
+      assert.equal(result.qualityPassed, mode === 'exact', result.issues.join('\n'));
+      if (mode === 'exact') {
+        assert.equal(result.citationVerification, 'verified');
+        assert.equal(result.evidence.citationEvidence[0].quote, replay.QUOTE);
+        assert.ok(result.note.includes('“' + replay.QUOTE + '”（原文第 1 行）'));
+      }
+    });
+  }
+});
+
+test('a complete numbered source row becomes a located quote before the independent review', async () => {
+  for (const reject of [false, true]) {
+    const f = await setup({ model: { contextWindow: 8192 }, async generate(call, _, next) {
+      if (call.phase === 'reduce') {
+        return textReply(draftFrom(call).replace('“' + replay.QUOTE + '”（原文第 1 行）', '> 1: ' + replay.QUOTE));
+      }
+      const reply = await next();
+      if (call.phase === 'verify' && reject) reply.output.value.citationChecks[0].verified = false;
+      return reply;
+    } });
+    const result = await f.read();
+    assert.equal(result.qualityPassed, !reject);
+    assert.match(attempts(f, 'verify')[0].messages[1].content, /> “.+”（原文第 1 行）/);
+    assert.ok(result.note.includes('> “' + replay.QUOTE + '”（原文第 1 行）'));
+  }
+});
+
+test('preserve source numbering, ambiguous credits, examples, and incorrect line numbers', () => {
+  const heading = '# T\r\n## 4. Citations\r\n';
+  const full = 'Quoted text.';
+  const quoted = '> 1: ' + full;
+  const render = (s, lines = [full]) => renderDraft(s, ['---', 'title: T', '---'], lines);
+  const valid = heading + quoted + '\r\n## 5. Analysis\r\n' + quoted;
+  assert.ok(render(valid).endsWith(heading + '> “Quoted text.”（原文第 1 行）\r\n## 5. Analysis\r\n' + quoted));
+  for (const text of ['> 2: ' + full, '> 1: Quoted', '> 1: Quoted text!', '> 01: ' + full,
+    '> 1: 2', '> 1: ' + full + ' (L2)', '~~~\n' + quoted + '\n~~~', '<!--\n' + quoted + '\n-->']) {
+    assert.ok(render(heading + text).endsWith(heading + text));
+  }
+  assert.ok(render(heading + quoted, [full, '1: ' + full]).endsWith(quoted));
+  assert.ok(render(heading + quoted, [full, '   1: ' + full]).endsWith(quoted));
+  assert.ok(render(heading + quoted, ['1: ' + full]).endsWith(quoted));
+  assert.ok(render(heading + '> 1: 2', ['2']).endsWith('> 1: 2'));
+  assert.ok(render('# T\n## 2. Structure\n' + quoted).endsWith(quoted));
+});
+
+test('a stray rule above a matching Markdown body cannot turn its sections into YAML', async () => {
+  const fm = ['---', 'title: "Local"', 'date: 2026-12-10', '---'];
+  const body = '# Local\n> Summary\n\n## 1. Overview\nA\n## 2. Structure\nB\n## 3. Terms\nC\n## 4. Quotes\nD\n---\n*笔记整理于 2026-12-10*';
+  const raw = '--- \n' + body;
+  assert.equal(renderDraft(raw, fm), fm.join('\n') + '\n\n' + body);
+  assert.equal(renderDraft(raw.replace(/\n/g, '\r\n'), fm).replace(/\r\n/g, '\n'), fm.join('\n') + '\n\n' + body);
+  for (const other of [raw.replace('# Local', '# Other'), raw.replace('> Summary', 'title: "Other"'),
+    raw.replace('2026-12-10', '2026-12-11'), raw.replace('## 2.', '---\n## 2.'),
+    raw.replace('## 1.', 'author: "Unknown"\n## 1.'), raw + '\nextra', raw.split('\n---\n')[0]]) {
+    assert.equal(renderDraft(other, fm), other);
+  }
+  for (const citationLine of [1, 2]) {
+    const f = await setup({ model: { contextWindow: 8192 }, generate(call, _, next) {
+      if (call.phase !== 'reduce') return next();
+      const draft = draftFrom(call, { citationLine });
+      const title = JSON.parse(draft.match(/^title: (.+)$/m)[1]);
+      return textReply('--- \n# ' + title + '\n> Summary\n\n' + draft.slice(draft.indexOf('## 1.')) +
+        '\n---\n*笔记整理于 2026-12-10*');
+    } });
+    const result = await f.read();
+    assert.equal(result.status, 'completed');
+    assert.equal(result.qualityPassed, citationLine === 1, result.issues.join('\n'));
+    assert.equal(result.citationVerification, citationLine === 1 ? 'verified' : 'mismatch');
+    assert.match(result.note, /^---\ntitle: /);
+    assert.match(result.note, /\n## 1\. 概述/);
+  }
+});
+
 test('a rule before a complete Markdown fence never bypasses draft validation', async () => {
   const fence = '\x60'.repeat(3);
   for (const citationLine of [1, 2]) {
@@ -375,6 +493,52 @@ test('Core supplies the trusted header for a Markdown body and checks any return
   }
 });
 
+test('a summary instruction stays out of the draft template and an echoed placeholder still fails review', async () => {
+  for (const requireCitations of [false, true]) {
+    const f = await setup({ model: { contextWindow: 8192 }, options: { requireCitations },
+      generate(call, _, next) {
+        if (call.phase !== 'reduce') return next();
+        const draft = draftFrom(call, { citationLine: requireCitations ? 1 : null });
+        return textReply(draft.replace('## 1. 概述', '> 一句话核心概括。\n\n## 1. 概述'));
+      } });
+    const result = await f.read();
+    const [system, user] = attempts(f, 'reduce')[0].messages;
+    assert.doesNotMatch(user.content, /^> 一句话核心概括。$/m);
+    assert.match(system.content, /一级标题后.*一句.*概括/);
+    assert.equal(result.status, 'completed');
+    assert.equal(result.qualityPassed, false);
+    assert.match(result.issues.join('\n'), /一句话核心概括/);
+    assert.equal(attempts(f, 'repair').length, 0);
+  }
+});
+
+test('local inputs keep the supplied source fields even when an excerpt mentions a website', async () => {
+  for (const frontmatter of ['obsidian', 'generic', 'minimal']) {
+    const key = frontmatter === 'obsidian' ? 'url' : 'sourceUrl';
+    const f = await setup({ model: { contextWindow: 8192 }, options: { frontmatter },
+      generate(call, _, next) {
+        if (call.phase !== 'reduce') return next();
+        return textReply(draftFrom(call).replace(key + ': ""', key + ': "https://example.org/"'));
+      } });
+    const result = await f.read();
+    assert.equal(result.qualityPassed, false);
+    assert.ok(result.issues.some(issue => issue.includes('frontmatter') && issue.includes(key)));
+    assert.equal(attempts(f, 'repair').length, 0);
+  }
+});
+
+test('body-only drafts receive the local header and may discuss a placeholder inside a section', async () => {
+  const f = await setup({ model: { contextWindow: 8192 }, generate(call, _, next) {
+    if (call.phase !== 'reduce') return next();
+    const body = draftFrom(call).replace(/^---\n[\s\S]*?\n---\n/, '');
+    return textReply(body.replace('## 2. 结构', '> 一句话核心概括。\n\n## 2. 结构'));
+  } });
+  const result = await f.read();
+  assert.match(attempts(f, 'reduce')[0].messages[0].content, /YAML 由系统添加/);
+  assert.equal(result.qualityPassed, true, result.issues.join('\n'));
+  assert.match(result.note, /^url: ""$/m);
+});
+
 test('when citations are optional, a draft with no quotations reports not_applicable', async () => {
   const f = await setup({ options: { requireCitations: false }, model: { contextWindow: 8192 },
     generate: (call, _, next) => call.phase === 'reduce' ? textReply(draftFrom(call, { citationLine: null })) : next() });
@@ -382,6 +546,443 @@ test('when citations are optional, a draft with no quotations reports not_applic
   assert.equal(result.citationVerification, 'not_applicable');
   assert.equal(result.qualityPassed, true, result.issues?.join('\n'));
   assert.deepEqual(result.citations, []);
+});
+
+test('selected excerpts reach independent review with their exact source bytes and physical lines', async () => {
+  const quote = 'The agency’s baseline was 1951–1980.';
+  const lines = ['', quote];
+  const sha256 = require('node:crypto').createHash('sha256').update(lines.join('\n')).digest('hex');
+  const literal = '> “' + quote + '”（原文第 2 行）';
+  for (const verified of [true, false]) {
+    const f = await setup({ options: { maxChunks: 1, contextBudget: false }, generate(call) {
+      if (call.phase === 'map') return textReply("The agency's baseline was 1951-1980.");
+      if (call.phase === 'reduce') {
+        assert.ok(call.messages[1].content.includes('> {{摘录A}} → ' + literal));
+        return textReply(draftFrom(call, { citationLine: null }).replace('无直接引文。', '> {{摘录A}}'));
+      }
+      assert.equal(call.phase, 'verify');
+      assert.ok(call.messages[1].content.includes(literal));
+      assert.ok(!call.messages[1].content.includes('{{摘录'));
+      return { status: 'completed', output: { kind: 'json', value: {
+        sourceChecked: true, coverage: true, citationsReal: true, terminologyConsistent: true, languageConsistent: true,
+        issues: [], chunkChecks: [{ chunkId: '1', startLine: 1, endLine: 2, sourceExcerpt: quote, covered: true }],
+        citationChecks: [{ chunkId: '1', startLine: 2, endLine: 2, quote, sourceQuote: quote, location: '原文第 2 行', verified }]
+      } }, ...observation };
+    } });
+    f.ports.source = {
+      async acquire() { return { id: 'quote', sha256, lineCount: 2, status: 'complete' }; },
+      async readLines() { return { snapshotId: 'quote', sha256, complete: true,
+        lines: lines.map((text, index) => ({ number: index + 1, text })) }; },
+      async confirm() { return { snapshotIntact: true, inputStable: true }; }
+    };
+    const result = await f.read();
+    assert.equal(result.status, 'completed', result.error?.message);
+    assert.deepEqual(phases(f), ['map', 'reduce', 'verify']);
+    assert.ok(result.note.includes(literal));
+    assert.equal(result.qualityPassed, verified, result.issues.join('\n'));
+    assert.equal(result.citationVerification === 'verified', verified);
+  }
+});
+
+test('a short complete source grounds the final draft, with a budget fallback and independent claim review', async () => {
+  for (const mode of ['complete', 'partial', 'tight', 'minimal', 'literal', 'optional']) {
+    const f = await setup({
+      options: { maxChunks: 1, requireCitations: mode !== 'optional' }, model: { contextWindow: 8192 },
+      countTokens: async call => {
+        const [system, user] = call.messages;
+        if (mode === 'literal' && user.content.includes('{{摘录')) return { count: 100000, kind: 'tokenizer' };
+        const extra = mode === 'tight' && user.content.includes('带物理行号的原文数据');
+        const detail = mode === 'minimal' && system.content.includes('均值与单次');
+        return { count: extra || detail ? 100000 : 100, kind: 'tokenizer' };
+      },
+      generate(call, _, next) {
+        if (call.phase === 'map') return textReply('A secondary interpretation.\n可以原样复制的短引文：\n> invented.');
+        if (call.phase === 'verify') {
+          const value = reviewFrom(call);
+          value.issues = ['正文把没有记录的事项写成了不存在。'];
+          return { status: 'completed', output: { kind: 'json', value }, ...observation };
+        }
+        return next();
+      }
+    });
+    if (mode === 'partial') {
+      const get = f.ports.source.acquire;
+      const read = f.ports.source.readLines;
+      f.ports.source.acquire = async (...args) => ({ ...await get(...args), status: 'partial' });
+      f.ports.source.readLines = (snapshot, ...args) => read({ ...snapshot, status: 'complete' }, ...args);
+    }
+    const result = await f.read();
+    assert.equal(result.status, 'completed', mode + ': ' + result.error?.message);
+    const [system, user] = attempts(f, 'reduce')[0].messages;
+    assert.deepEqual(phases(f), ['map', 'reduce', 'verify']);
+    assert.doesNotMatch(user.content, /^> 一句话核心概括。$/m);
+    const primary = ['complete', 'literal', 'optional'].includes(mode);
+    assert.equal(user.content.includes('A secondary interpretation.'), !primary);
+    assert.equal(user.content.includes('> invented.'), !primary);
+    assert.equal(user.content.includes('带物理行号的原文数据'), primary);
+    if (primary) {
+      assert.ok(user.content.includes(replay.LINES.map((line, i) => (i + 1) + ': ' + line).join('\n')));
+      assert.deepEqual(user.content.match(/^===== 块 .+$/gm),
+        ['===== 块 1（原文行 1–' + replay.LINES.length + '） =====']);
+      assert.match(system.content, /仅以.*原文.*限定/);
+      assert.match(system.content, /表格.*对象.*单位.*每组与合计/);
+      assert.equal(user.content.includes('{{摘录A}} → '), mode === 'complete');
+      assert.equal(user.content.includes('可以原样复制的短引文：'), mode === 'literal');
+    }
+    if (mode === 'complete') {
+      assert.match(system.content, /未提及.*观察.*分组.*极差.*后续摘录/);
+    }
+    assert.equal(system.content.includes('均值与单次'), mode !== 'minimal');
+    assert.match(attempts(f, 'verify')[0].messages[0].content, /逐条复算.*每组与合计.*否定范围.*因果/);
+    assert.equal(result.qualityPassed, false);
+    assert.match(result.issues.join('\n'), /没有记录的事项/);
+    assert.equal(result.citationVerification, 'verified');
+  }
+});
+
+test('a valid citation cannot override a scope error in a table or trigger an unsolicited repair', async () => {
+  const issue = '表格把每组的数量写成了合计。';
+  const f = await setup({ options: { maxChunks: 1 }, model: { contextWindow: 8192 }, generate(call, _, next) {
+    if (call.phase === 'reduce') return textReply(draftFrom(call).replace('## 4. 引用',
+      '所有小组各有四条记录。\n\n| 指标 | 数量 |\n|---|---|\n| 各组合计 | 四条 |\n\n## 4. 引用'));
+    if (call.phase !== 'verify') return next();
+    assert.ok(call.messages[1].content.includes('| 各组合计 | 四条 |'));
+    const value = { ...reviewFrom(call), issues: [issue] };
+    return { status: 'completed', output: { kind: 'json', value }, ...observation };
+  } });
+  const result = await f.read();
+  assert.deepEqual(phases(f), ['map', 'reduce', 'verify']);
+  assert.equal(result.citationVerification, 'verified');
+  assert.equal(result.qualityPassed, false);
+  assert.ok(result.issues.includes(issue));
+});
+
+test('detailed citation guidance cannot displace source text or force another verification call', async () => {
+  const f = await setup({
+    model: { contextWindow: 8192 },
+    countTokens: async call => ({
+      count: call.phase === 'verify' && call.messages[0].content.includes('逐字引用共') ? 100000 : 100,
+      kind: 'tokenizer'
+    })
+  });
+  const result = await f.read();
+  const reviews = attempts(f, 'verify');
+  assert.equal(result.qualityPassed, true, result.issues.join('\n'));
+  assert.equal(reviews.length, 1);
+  assert.match(reviews[0].messages[0].content, /quote 照抄逐字引用列表/);
+  assert.equal(sourceBlocks(reviews[0]).at(-1).endLine, replay.LINES.length);
+});
+
+test('full review requests each citation separately and still rejects an omitted or negative check', async () => {
+  const text = replay.LINES[2].split('。')[0] + '。';
+  for (const omit of [false, true]) {
+    const f = await setup({ options: { contextBudget: false }, generate(call, _, next) {
+      if (call.phase === 'reduce') return textReply(draftFrom(call, { suffix: '> “' + text + '”（原文第 3 行）' }));
+      if (call.phase === 'verify') {
+        const value = reviewFrom(call);
+        const chunk = sourceBlocks(call).find(row => row.startLine <= 3 && row.endLine >= 3);
+        if (!omit) value.citationChecks.push({ chunkId: chunk.chunkId, startLine: 3, endLine: 3,
+          quote: text, sourceQuote: text, location: '原文第 3 行', verified: false });
+        return { status: 'completed', output: { kind: 'json', value }, ...observation };
+      }
+      return next();
+    } });
+    const result = await f.read();
+    const reviews = attempts(f, 'verify');
+    assert.equal(reviews.length, 1);
+    assert.match(reviews[0].messages[0].content, /逐字引用共 2 项.*逐项.*citationChecks/);
+    assert.equal(result.qualityPassed, false);
+    assert.equal(result.citationVerification, 'unverified');
+    assert.equal(result.evidence.citationEvidence.length, 1);
+  }
+});
+
+test('selection uses the physical line of the excerpt, not its position in the list', async () => {
+  const text = replay.LINES[2].split('。')[0] + '。';
+  const f = await setup({ options: { contextBudget: false }, generate(call, _, next) {
+    if (call.phase === 'reduce') {
+      assert.ok(call.messages[1].content.includes('> {{摘录B}} → > “' + text + '”（原文第 3 行）'));
+      return textReply(draftFrom(call, { citationLine: null }).replace('无直接引文。', '> {{摘录A}}\n> {{摘录B}}'));
+    }
+    if (call.phase === 'verify') {
+      const value = reviewFrom(call);
+      const chunk = sourceBlocks(call).find(row => row.startLine <= 3 && row.endLine >= 3);
+      value.citationChecks.push({ chunkId: chunk.chunkId, startLine: 3, endLine: 3, quote: text,
+        sourceQuote: text, location: '原文第 3 行', verified: true });
+      return { status: 'completed', output: { kind: 'json', value }, ...observation };
+    }
+    return next();
+  } });
+  const result = await f.read();
+  assert.equal(result.qualityPassed, true, result.error?.message || result.issues?.join('\n'));
+  assert.deepEqual(result.citations.map(c => [c.location.startLine, c.quote]), [[1, replay.QUOTE], [3, text]]);
+  assert.ok(!result.note.includes('{{摘录'));
+});
+
+test('an offered excerpt can only be selected once, on its own line in section four', () => {
+  const row = 'Exact text from the source.';
+  const tag = '> {{摘录A}}', literal = '> “' + row + '”（原文第 1 行）';
+  const offered = new Map([[tag, literal]]);
+  const render = (body, selection = offered) => renderDraft('# T\n' + body, ['---', 'title: T', '---'], [row], selection);
+  const h = '## 4. 引用\n';
+  assert.ok(render(h + tag).endsWith(h + literal));
+  assert.ok(render(h + tag + '\r\n' + tag).endsWith(h + literal + '\r\n' + tag));
+  const code = '~~~\n' + h + tag + '\n~~~\n<!--\n' + tag + '\n-->\n';
+  assert.ok(render(code + h + tag).endsWith(code + h + literal));
+  assert.ok(render(h + '<!--example-->' + tag).endsWith('<!--example-->' + tag));
+  for (const body of ['## 1. 概述\n' + tag, h + '> {{摘录B}}', h + tag + '（原文第 2 行）',
+    h + '~~~\n' + tag + '\n~~~', h + '<!--\n' + tag + '\n-->', h + '## 5. 其他\n' + tag,
+    h + '> “Changed text.”（原文第 1 行）']) {
+    assert.ok(render(body).endsWith(body));
+  }
+  assert.ok(render(h + tag, new Map()).endsWith(tag));
+});
+
+test('bare and quoted selection lines share the offered identity and still undergo independent review', async () => {
+  for (const tag of ['{{摘录A}}', '> “{{摘录A}}”']) {
+    for (const reject of [false, true]) {
+      let audited = false;
+      const f = await setup({ options: { contextBudget: false }, generate(call, _, next) {
+        if (call.phase === 'reduce') return textReply(draftFrom(call, { citationLine: null }).replace('无直接引文。', tag));
+        if (call.phase === 'verify') {
+          audited = true;
+          assert.ok(!call.messages[1].content.includes('{{摘录'));
+          const value = reviewFrom(call);
+          if (reject) value.citationChecks = [];
+          return { status: 'completed', output: { kind: 'json', value }, ...observation };
+        }
+        return next();
+      } });
+      const result = await f.read();
+      assert.equal(audited, true);
+      assert.equal(result.qualityPassed, !reject, result.issues.join('\n'));
+      assert.ok(result.note.includes('> “' + replay.QUOTE + '”（原文第 1 行）'));
+    }
+  }
+});
+
+test('selection variants cannot be reused or hide a modifier or a different location', () => {
+  const row = 'Exact original.', literal = '> “' + row + '”（原文第 1 行）';
+  const offered = new Map([['> {{摘录A}}', literal]]);
+  const h = '# T\n## 4. 引用\n';
+  const render = body => renderDraft(h + body, ['---', 'title: T', '---'], [row], offered);
+  const duplicate = '\r\n> “{{摘录A}}”\r\n> {{摘录A}}';
+  assert.ok(render('{{摘录A}}' + duplicate).endsWith(literal + duplicate));
+  for (const body of ['{{摘录Z}}', '{{摘录A}}（原文第 2 行）', '> “{{摘录A}}”（原文第 1 行）',
+    '> “{{摘录A}}', '说法 {{摘录A}}', '{{摘录A}}{{摘录A}}', '    {{摘录A}}',
+    '~~~\n{{摘录A}}\n~~~', '<pre>\n{{摘录A}}\n</pre>', '---\n{{摘录A}}', '## 5. 后记\n{{摘录A}}']) {
+    assert.ok(render(body).endsWith(body), body);
+  }
+});
+
+test('a complete menu echo binds both sides and consumes the selection once', () => {
+  const literal = '> “Original”（原文第 1 行）', tag = '> {{摘录A}}';
+  const h = '# T\n## 4. 关键引用\n';
+  const render = s => renderDraft(h + s, [], ['Original'], new Map([[tag, literal]]));
+  for (const start of [tag, '{{摘录A}}']) {
+    const exact = start + ' → ' + literal;
+    assert.ok(render(exact).endsWith(h + literal));
+    assert.ok(render(exact + '\n' + tag).endsWith(literal + '\n' + tag));
+    for (const bad of [exact.replace('Original', 'Changed'), exact.replace('1 行', '2 行'),
+      exact.replace('摘录A', '摘录B'), exact + '。', exact + '（原文第 2 行）']) {
+      assert.ok(render(bad).endsWith(h + bad));
+    }
+  }
+});
+
+test('a duplicate footer rule must enclose only unique selections before the trusted dated footer', () => {
+  const literal = '> “Original”（原文第 1 行）', tag = '> {{摘录A}}';
+  const h = '## 4. 关键引用', footer = '---\n*笔记整理于 2026-12-16*';
+  const render = body => renderDraft('# T\n' + body, ['---', 'date: 2026-12-16', '---'], ['Original'], new Map([[tag, literal]]));
+  const draft = [h, '---', '{{摘录A}}', footer].join('\n');
+  const expected = [h, '', literal, footer].join('\n');
+  for (const newline of ['\n', '\r\n']) {
+    assert.ok(render(draft.replace(/\n/g, newline)).endsWith(expected.replace(/\n/g, newline)));
+  }
+  for (const bad of [draft.replace('12-16', '12-15'), draft + '\n后记', draft.replace(footer, '---'),
+    draft.replace(footer, tag + '\n' + footer), draft.replace(footer, literal + '\n' + footer),
+    draft.replace(footer, '额外结论\n' + footer), draft.replace(h, '## 5. 其他')]) {
+    assert.ok(render(bad).endsWith(bad), bad);
+  }
+});
+
+test('only a misplaced trusted footer before a complete selection block in empty section four can move', () => {
+  const rows = ['First source line.', 'Second source line.'];
+  const a = '> “First source line.”（原文第 1 行）', b = '> “Second source line.”（原文第 2 行）';
+  const offered = new Map([['> {{摘录A}}', a], ['> {{摘录B}}', b]]);
+  const h = '## 4. 关键引用（仅关键结论，必须标注原文行号）';
+  const footer = '---\n*笔记整理于 2026-12-16*';
+  const tail = a + '\n> {{摘录B}}';
+  const render = body => renderDraft('# T\n' + body, ['---', 'title: T', 'created: 2026-12-16', '---'], rows, offered);
+  const doc = [h, footer, '', tail].join('\n');
+  const expected = [h, '', a, b, footer].join('\n');
+  assert.ok(render(doc).endsWith(expected));
+  assert.ok(render(doc + '\n\n').endsWith(expected + '\n\n'));
+  assert.ok(render(doc.replace(/\n/g, '\r\n')).endsWith(expected.replace(/\n/g, '\r\n')));
+  for (const body of [doc.replace('12-16', '12-15'), doc.replace(h, '## 1. 概述'), doc.replace(h, h + '\n正文'),
+    doc.replace(a, a.replace('第 1 行', '第 2 行')), doc + '\n后记', doc + '\n{{摘录B}}',
+    doc + '\n{{摘录A}}', doc + '\n{{摘录D}}', doc + '\n<!--注释-->', '~~~\n' + doc]) {
+    assert.ok(render(body).endsWith(body), body);
+  }
+});
+
+test('a bare selection in hidden HTML never becomes a source quotation', async () => {
+  for (const open of ['<template>', '<div hidden>', '<div id="example" hidden>', '<div style="display:none">']) {
+    const block = [open, '{{摘录A}}', open === '<template>' ? '</template>' : '</div>'].join('\n');
+    const f = await setup({ options: { contextBudget: false }, generate(call, _, next) {
+      return call.phase === 'reduce'
+        ? textReply(draftFrom(call, { citationLine: null }).replace('无直接引文。', block)) : next();
+    } });
+    const result = await f.read();
+    assert.ok(result.note.includes(block), open);
+    assert.equal(result.qualityPassed, false, open);
+    // The existing scanner can flag quoted HTML attribute values as
+    // unverified. None may supply evidence or expand the selected source.
+    assert.ok(result.citations.every(c => c.status !== 'verified' && c.quote !== replay.QUOTE), open);
+  }
+});
+
+test('a multiline hidden container cannot supply the only citation, even as literal text', async () => {
+  for (const open of ['<div\n  hidden>', '<div id="x"\r\n  style=\r\n"display:none">', '<div\n    HIDDEN="hidden">',
+    '<div hidden>\n<div>content</div>', '<div style="visibility: hidden">\n<div>\n</div>']) {
+    for (const content of ['{{摘录A}}', '> {{摘录A}}', '> “' + replay.QUOTE + '”（原文第 1 行）']) {
+      const block = [open, content, '</div>'].join('\n');
+      const f = await setup({ options: { contextBudget: false }, generate(call, _, next) {
+        return call.phase === 'reduce'
+          ? textReply(draftFrom(call, { citationLine: null }).replace('无直接引文。', block)) : next();
+      } });
+      const result = await f.read();
+      assert.equal(result.qualityPassed, false, block);
+      assert.ok(result.note.includes(content), block);
+      assert.ok(result.citations.every(c => c.status !== 'verified'), block);
+    }
+  }
+});
+
+test('hidden markup leaves separate visible evidence intact', () => {
+  const tag = '> {{摘录A}}', literal = '> “Original”（原文第 1 行）';
+  const body = '# T\n## 4. 引用\n<div\n id="x" hidden>\n' + tag + '\n</div>\n<div\n class="info">\n';
+  const out = renderDraft(body + tag + '\n</div>', [], ['Original'], new Map([[tag, literal]]));
+  assert.ok(out.endsWith(body + literal + '\n</div>'));
+  const after = '\n<div\n  hidden>\n{{摘录B}}\n</div>';
+  const before = '# T\n## 4. 引用\n';
+  const offered = new Map([[tag, literal], ['> {{摘录B}}', '> “Second”（原文第 2 行）']]);
+  assert.ok(renderDraft(before + tag + after, [], ['Original', 'Second'], offered).endsWith(before + literal + after));
+});
+
+test('a visible styled block cannot hide an unsupported quote or an invalid selection', async () => {
+  for (const content of ['> “不存在的引文”（原文第 2 行）', '{{摘录Z}}']) {
+    const f = await setup({ options: { contextBudget: false }, generate(call, _, next) {
+      return call.phase === 'reduce'
+        ? textReply(draftFrom(call, { suffix: '<div style="color:red">\n' + content + '\n</div>' })) : next();
+    } });
+    const result = await f.read();
+    assert.equal(result.qualityPassed, false, content);
+  }
+});
+
+test('a code example in an HTML block or quote is neither a selection nor evidence', async () => {
+  const tag = '> {{摘录A}}';
+  for (const [open, close] of [['>~~~', '>~~~'], ['>\x60\x60\x60text', '>\x60\x60\x60'], ['<pre>', '</pre>'],
+    ['<textarea>', '</textarea>'], ['<code>', '</code>']]) {
+    const block = [open, tag, close].join('\n');
+    const f = await setup({ options: { contextBudget: false }, generate(call, _, next) {
+      return call.phase === 'reduce'
+        ? textReply(draftFrom(call, { citationLine: null }).replace('无直接引文。', block)) : next();
+    } });
+    const result = await f.read();
+    assert.ok(result.note.includes(block), open);
+    assert.equal(result.qualityPassed, false, open);
+    assert.deepEqual(result.citations, [], open);
+  }
+});
+
+test('escaped HTML and inline backticks cannot hide a visible invalid selection', async () => {
+  const ticks = '\x60'.repeat(3);
+  for (const [before, after] of [['\\<!--', '-->'], [ticks + 'inline' + ticks, ticks + '\n' + ticks + 'inside' + ticks + '\n' + ticks]]) {
+    const f = await setup({ options: { contextBudget: false }, generate(call, _, next) {
+      return call.phase === 'reduce' ? textReply(draftFrom(call, {
+        suffix: ['\n', before, '', '> {{摘录Z}}', '> “Unrelated.”（原文第 2 行）', '', after].join('\n')
+      })) : next();
+    } });
+    const result = await f.read();
+    assert.equal(result.qualityPassed, false, before);
+    assert.ok(result.issues.some(s => s.includes('摘录标记')), before);
+  }
+});
+
+test('excerpt selections use the same heading syntax as the structure checker', () => {
+  const tag = '> {{摘录A}}', literal = '> “Original”（原文第 1 行）';
+  for (const h of ['## 4、引用', '## 4．引用', '## 4 引用', '## 4. 引用']) {
+    const draft = '# T\n' + h + '\n> ~~~\n> {{摘录A}}\n\n' + tag;
+    const out = renderDraft(draft, [], ['Original'], new Map([[tag, literal]]));
+    assert.ok(out.endsWith('> ~~~\n> {{摘录A}}\n\n' + literal), h);
+  }
+});
+
+test('a visible unoffered selection in prose must fail even alongside valid evidence', async () => {
+  const f = await setup({ options: { requireCitations: false }, generate(call, _, next) {
+    return call.phase === 'reduce' ? textReply(draftFrom(call).replace('## 1. 概述', '## 1. 概述\n> {{摘录Z}}')) : next();
+  } });
+  const result = await f.read();
+  assert.equal(result.qualityPassed, false);
+  assert.ok(result.issues.some(s => s.includes('摘录标记')));
+});
+
+test('a tight budget or optional citations never authorizes an unoffered selection', async () => {
+  for (const requireCitations of [true, false]) {
+    const f = await setup({ options: { requireCitations }, model: { contextWindow: 8192 },
+      countTokens: async call => ({
+        count: call.phase === 'reduce' && call.messages[1].content.includes('{{摘录') ? 100000 : 200, kind: 'tokenizer'
+      }),
+      generate(call, _, next) {
+        if (call.phase !== 'reduce') return next();
+        assert.ok(!call.messages[1].content.includes('{{摘录'));
+        assert.doesNotMatch(call.messages[0].content, /只写箭头左侧|摘录A/);
+        assert.match(call.messages[0].content, /逐字引文不跨行/);
+        if (requireCitations) assert.match(call.messages[1].content, /首条逐字引文：/);
+        return textReply(draftFrom(call, { citationLine: null }).replace('无直接引文。', '> {{摘录A}}'));
+      }
+    });
+    const result = await f.read();
+    assert.equal(result.status, 'completed', result.error?.message);
+    assert.ok(result.note.includes('> {{摘录A}}'));
+    assert.equal(result.qualityPassed, false);
+    assert.equal(attempts(f, 'reduce').length, 1);
+  }
+});
+
+test('a selection marker in source text cannot select a different row', async () => {
+  const lines = ['Original heading', '> {{摘录A}}'];
+  const sha256 = require('node:crypto').createHash('sha256').update(lines.join('\n')).digest('hex');
+  const f = await setup({ options: { maxChunks: 1, contextBudget: false }, generate(call) {
+    if (call.phase === 'map') return textReply('Original heading');
+    if (call.phase === 'reduce') {
+      assert.ok(!call.messages[1].content.includes('{{摘录A}} →'));
+      return textReply(draftFrom(call, { citationLine: null }).replace('无直接引文。', lines[1]));
+    }
+    return failed('invalid_output');
+  } });
+  f.ports.source = {
+    async acquire() { return { id: 'literal', sha256, lineCount: 2, status: 'complete' }; },
+    async readLines() { return { snapshotId: 'literal', sha256, complete: true,
+      lines: lines.map((text, index) => ({ number: index + 1, text })) }; },
+    async confirm() { return { snapshotIntact: true, inputStable: true }; }
+  };
+  const result = await f.read();
+  assert.equal(result.status, 'completed', result.error?.message);
+  assert.ok(result.note.includes(lines[1]));
+  assert.ok(!result.note.includes('> “Original heading”'));
+  assert.equal(result.qualityPassed, false);
+});
+
+test('unresolved selection tokens cannot hide behind another verified quote', async () => {
+  const f = await setup({ options: { contextBudget: false }, generate(call, _, next) {
+    return call.phase === 'reduce' ? textReply(draftFrom(call, { suffix: '> {{摘录Z}}' })) : next();
+  } });
+  const result = await f.read();
+  assert.equal(result.qualityPassed, false);
+  assert.ok(result.issues.some(s => s.includes('摘录标记')));
 });
 
 test('Reduce can copy a literal excerpt with its original physical line', async () => {
@@ -410,6 +1011,81 @@ test('Reduce can copy a literal excerpt with its original physical line', async 
     { quote, location: { startLine: 3, endLine: 3 }, status: 'verified' });
 });
 
+test('a brace-free blockquote selection requires one unambiguous whole-source offer in section four', () => {
+  const text = 'Only the author’s words.';
+  const source = ['', text, ''];
+  const literal = '> “' + text + '”（原文第 2 行）';
+  const tag = '> {{摘录A}}';
+  const offered = new Map([[tag, literal]]);
+  const short = '> 摘录A';
+  const heading = '# T\n## 4. 关键引用\n';
+  const render = (body, lines = source, choices = offered) =>
+    renderDraft(heading + body, ['---', 'title: T', '---'], lines, choices);
+  assert.ok(render(short).endsWith(literal));
+  assert.ok(render(short + '\r\n---\r\nEnd').endsWith(literal + '\r\n---\r\nEnd'));
+  assert.ok(render(short + '\n' + tag).endsWith(literal + '\n' + tag));
+  assert.ok(render(tag + '\n' + short).endsWith(literal + '\n' + short));
+  for (const body of ['摘录A', '> 摘录B', '> “摘录A”', short + '（原文第 5 行）', short + ' — more',
+    '~~~\n' + short + '\n~~~', '<template>\n' + short + '\n</template>', '## 5. 解读\n' + short]) {
+    assert.ok(render(body).endsWith(body));
+  }
+  assert.ok(render(short, source, new Map()).endsWith(short));
+  assert.ok(render(short, source, new Map([...offered, ['> {{摘录B}}', literal]])).endsWith(short));
+  assert.ok(render(short, ['Title', text]).endsWith(short));
+  assert.ok(render(short, [text]).endsWith(short));
+  const collision = '原文讨论摘录A的用法。';
+  assert.ok(render(short, [collision], new Map([[tag, '> “' + collision + '”（原文第 1 行）']])).endsWith(short));
+});
+
+test('only an exact whole-source alternative to an offered selection gets its physical line before review', async () => {
+  const quote = 'The station’s afternoon reading was stable.';
+  const bare = '> “' + quote + '”';
+  const row = bare + '（原文第 2 行）';
+  const tag = '> {{摘录A}}';
+  const lines = ['', quote, ''];
+  const offered = new Map([[tag, row]]);
+  const heading = '# T\n## 4. 引用\n';
+  const render = (body, source = lines, choices = offered) =>
+    renderDraft(heading + body, ['---', 'title: T', '---'], source, choices);
+  assert.ok(render(bare).endsWith(row));
+  assert.ok(render(bare + '\n' + tag).endsWith(row + '\n' + tag));
+  assert.ok(render(tag + '\n' + bare).endsWith(row + '\n' + bare));
+  for (const draft of [bare.replace('’', "'"), bare + '（原文第 3 行）', bare.slice(0, -2) + '”',
+    '~~~\n' + bare + '\n~~~', '<template>\n' + bare + '\n</template>', '## 5. 其他\n' + bare]) {
+    assert.ok(render(draft).endsWith(draft));
+  }
+  assert.ok(render(bare, [quote, quote]).endsWith(bare));
+  assert.ok(render(bare, [quote]).endsWith(bare));
+  assert.ok(render(bare, lines, new Map()).endsWith(bare));
+  for (const [draft, altered] of [[bare, false], [bare, true], ['> 摘录A', false], ['> 摘录A', true]]) {
+    const f = await setup({ options: { maxChunks: 1, contextBudget: false }, generate(call) {
+      if (call.phase === 'map') return textReply('Reading recorded.');
+      if (call.phase === 'reduce') return textReply(draftFrom(call, { citationLine: null }).replace('无直接引文。', draft));
+      assert.equal(call.phase, 'verify');
+      assert.ok(call.messages[1].content.includes(row));
+      assert.ok(call.messages[0].content.includes('\\u2019'));
+      const copied = altered ? quote.replace('’', "'") : quote;
+      return textReply(JSON.stringify({
+        sourceChecked: true, coverage: true, citationsReal: true, terminologyConsistent: true, languageConsistent: true,
+        issues: [], chunkChecks: [{ chunkId: '1', startLine: 1, endLine: 3, sourceExcerpt: quote, covered: true }],
+        citationChecks: [{ chunkId: '1', startLine: 2, endLine: 2, quote: copied, sourceQuote: copied,
+          location: '原文第 2 行', verified: true }]
+      }).replaceAll('’', '\\u2019'));
+    } });
+    const sha256 = require('node:crypto').createHash('sha256').update(lines.join('\n')).digest('hex');
+    f.ports.source = {
+      async acquire() { return { id: 'excerpt', sha256, lineCount: 3, status: 'complete' }; },
+      async readLines() { return { snapshotId: 'excerpt', sha256, complete: true,
+        lines: lines.map((text, index) => ({ number: index + 1, text })) }; },
+      async confirm() { return { snapshotIntact: true, inputStable: true }; }
+    };
+    const result = await f.read();
+    assert.deepEqual(phases(f), ['map', 'reduce', 'verify']);
+    assert.equal(result.qualityPassed, !altered, result.issues.join('\n'));
+    assert.equal(result.citationVerification, altered ? 'unverified' : 'verified');
+  }
+});
+
 test('short single-line inputs keep Map commentary out of the draft without bypassing citation checks', async () => {
   const quote = 'The café closes its doors at noon.';
   const commentary = 'The owners want a long lunch break.';
@@ -418,7 +1094,9 @@ test('short single-line inputs keep Map commentary out of the draft without bypa
   const f = await setup({ typeHint: 'book', options: { maxChunks: 1, contextBudget: false }, generate(call) {
     if (call.phase === 'map') return textReply(commentary);
     if (call.phase === 'reduce') {
-      assert.match(call.messages[0].content, /仅复制给定的一条逐字引文/);
+      assert.match(call.messages[0].content, /全文只有一行.*先选 \{\{摘录A\}\}.*只写箭头左侧/);
+      assert.doesNotMatch(call.messages[0].content, /每条写作|仅复制给定的一条逐字引文/);
+      assert.doesNotMatch(call.messages[1].content, /首条逐字引文：|必须标注原文行号/);
       assert.ok(call.messages[1].content.includes('> “' + quote + '”（原文第 2 行）'));
       assert.ok(!call.messages[1].content.includes(commentary));
       return textReply(draftFrom(call, { citationLine: null, suffix: '> “' + commentary + '”（原文第 2 行）' }));
@@ -453,7 +1131,8 @@ test('a long opening line and its exception keep separate verbatim locators thro
   const f = await setup({ typeHint: 'web', options: { maxChunks: 1, contextBudget: false }, generate(call) {
     if (call.phase === 'map') return textReply(lines.join(' '));
     if (call.phase === 'reduce') {
-      assert.match(call.messages[0].content, /逐字引文不跨行/);
+      assert.match(call.messages[0].content, /至少选一项.*只写箭头左侧/);
+      assert.doesNotMatch(call.messages[0].content, /先选|每条写作/);
       for (const q of quotes) assert.ok(call.messages[1].content.includes(q));
       return textReply(draftFrom(call, { citationLine: null, suffix: quotes.join('\n\n') }));
     }
@@ -478,7 +1157,46 @@ test('a long opening line and its exception keep separate verbatim locators thro
   ]);
 });
 
-test('transcript examples keep literal text and the physical line, including during repair', async () => {
+function bindTranscript(f, rows) {
+  const sha256 = require('node:crypto').createHash('sha256').update(rows.join('\n')).digest('hex');
+  f.ports.source = {
+    async acquire() { return { id: 'transcript', sha256, lineCount: rows.length, status: 'complete' }; },
+    async readLines() { return { snapshotId: 'transcript', sha256, complete: true,
+      lines: rows.map((text, index) => ({ number: index + 1, text })) }; },
+    async confirm() { return { snapshotIntact: true, inputStable: true }; }
+  };
+}
+
+test('transcript selections copy the exact clock and spacing before independent source verification', async () => {
+  const quote = '[0:18:32.500]\t  讲者随后介绍了三个新的设计方案。';
+  const rows = ['演示记录', '[00:02:00]', '[00:12:30] 好。', quote + '稍后再比较。'];
+  for (const changed of [false, true]) {
+    const f = await setup({ typeHint: 'video', options: { maxChunks: 1, contextBudget: false }, generate(call) {
+      if (call.phase === 'map') return textReply('演示记录');
+      const literal = '> “' + quote + '”（原文第 4 行）';
+      if (call.phase === 'reduce') {
+        assert.ok(call.messages[1].content.includes('> {{摘录B}} → ' + literal));
+        return textReply(draftFrom(call, { citationLine: null }).replace('无直接引文。', '> {{摘录B}}'));
+      }
+      assert.equal(call.phase, 'verify');
+      assert.ok(call.messages[1].content.includes(literal));
+      const sourceQuote = changed ? quote.replace('32.500', '32.501') : quote;
+      return { status: 'completed', output: { kind: 'json', value: {
+        sourceChecked: true, coverage: true, citationsReal: true, terminologyConsistent: true, languageConsistent: true,
+        issues: [], chunkChecks: [{ chunkId: '1', startLine: 1, endLine: 4, sourceExcerpt: rows[0], covered: true }],
+        citationChecks: [{ chunkId: '1', startLine: 4, endLine: 4, quote, sourceQuote, location: '原文第 4 行', verified: true }]
+      } }, ...observation };
+    } });
+    bindTranscript(f, rows);
+    const result = await f.read();
+    assert.deepEqual(phases(f), ['map', 'reduce', 'verify']);
+    assert.ok(result.note.includes(quote));
+    assert.equal(result.qualityPassed, !changed, result.issues.join('\n'));
+    assert.equal(result.citationVerification === 'verified', !changed);
+  }
+});
+
+test('transcript examples retain the clock, and a reviewed literal substring remains valid during repair', async () => {
   const quote = 'There is a ten-minute break between the sessions.';
   const rows = ['[00:00:00] Example workshop', '[00:00:12] ' + quote];
   const example = '> “' + quote + '”（原文第 2 行）';
@@ -495,17 +1213,13 @@ test('transcript examples keep literal text and the physical line, including dur
           sourceQuote: rows[1], location: '原文第 2 行', verified: true }] : []
       } }, ...observation };
     } });
-  const sha256 = require('node:crypto').createHash('sha256').update(rows.join('\n')).digest('hex');
-  f.ports.source = {
-    async acquire() { return { id: 'transcript', sha256, lineCount: 2, status: 'complete' }; },
-    async readLines() { return { snapshotId: 'transcript', sha256, complete: true,
-      lines: rows.map((text, index) => ({ number: index + 1, text })) }; },
-    async confirm() { return { snapshotIntact: true, inputStable: true }; }
-  };
+  bindTranscript(f, rows);
   const result = await f.read();
   assert.equal(result.qualityPassed, true, result.issues?.join('\n') || result.error?.message);
   assert.deepEqual(phases(f), ['map', 'reduce', 'verify', 'repair', 'verify']);
-  for (const phase of ['reduce', 'repair']) assert.ok(attempts(f, phase)[0].messages[1].content.includes(example));
+  for (const phase of ['reduce', 'repair']) {
+    assert.ok(attempts(f, phase)[0].messages[1].content.includes('> “' + rows[1] + '”（原文第 2 行）'));
+  }
   assert.match(attempts(f, 'verify')[0].messages[0].content, /sourceExcerpt.*不拼接/);
   assert.deepEqual(result.citations, [{ quote, location: { startLine: 2, endLine: 2 }, status: 'verified' }]);
 });

@@ -88,6 +88,7 @@ function buildSelfContainedScript(parserRegistry = parsers.registry) {
     'const normalizeWorkflowOptions = ' + normalizeWorkflowOptions.toString() + ';\n' +
     'const estimateTokens = ' + estimateTokens.toString() + ';\n' +
     'const sourceNotices = ' + note.sourceNotices.toString() + ';\n' +
+    'const scanProse = ' + note.scanProse.toString() + ';\n' +
     'const __note = { sourceNotices, buildNoteTemplate: ' + note.buildNoteTemplate.toString() +
     ', extractNote: ' + note.extractNote.toString() +
     ', checkNoteStructure: ' + note.checkNoteStructure.toString() +

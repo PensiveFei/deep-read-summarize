@@ -9,7 +9,7 @@ const { test } = require('node:test');
 const { read } = require('../lib/core/read');
 const { hashSourceBytes } = require('../lib/source-proof');
 const replay = require('./fixtures/f03/replay.cjs');
-const { attestInstall, fixtureProof, packageTreeSha256, readiness, verifyCliRun, verifyDshRun, verifyReading } =
+const { attestInstall, fixtureProof, packageTreeSha256, readiness, smokeFailure, verifyCliRun, verifyDshRun, verifyReading } =
   require('../benchmarks/evaluation/live-smoke.cjs');
 
 const { PATCH, TASK, SOURCE, newestNote, verifySavedNote, plan } = require('../scripts/e2e-dsh');
@@ -188,6 +188,42 @@ function dshEvidence(t, result, { omit, diskNote = result.note, toolArgs, reques
     provider: 'dsh-managed', model: 'parent-model', parentModel: 'parent-model' };
 }
 
+test('Desktop checks the entire compressed journal including any frames after a valid delivery', async t => {
+  const zlib = require('node:zlib');
+  const { verifyDesktop } = require('../benchmarks/evaluation/desktop.cjs');
+  const { work, sessions } = dshEvidence(t, await coreResult());
+  fs.copyFileSync(SOURCE, path.join(work, 'input.md'));
+  const file = path.join(sessions, 'project', sessionId, 'session.v4.jsonl');
+  const raw = fs.readFileSync(file);
+  const packed = file + '.zstd';
+  const verify = () => verifyDesktop(work, packed);
+  fs.writeFileSync(packed, 'corrupt');
+  if (!zlib.zstdDecompressSync) {
+    assert.throws(verify, /zstd_unavailable/);
+    return;
+  }
+  assert.throws(verify, /invalid_zstd_journal/);
+  const first = raw.indexOf(10) + 1;
+  const split = raw.findIndex(byte => byte >= 128) + 1;
+  assert.ok(split > first);
+  const frames = [raw.subarray(0, first), raw.subarray(first, split), raw.subarray(split)]
+    .map(bytes => zlib.zstdCompressSync(bytes));
+  const complete = Buffer.concat(frames);
+  fs.writeFileSync(packed, complete);
+  const proof = verify();
+  assert.equal(proof.journalSha256, hashSourceBytes(raw));
+  assert.equal(proof.storedJournalSha256, hashSourceBytes(complete));
+  assert.equal(proof.guiAuthorization, 'pending');
+  const duplicate = zlib.zstdCompressSync(raw.subarray(first, raw.indexOf(10, first) + 1));
+  fs.appendFileSync(packed, duplicate);
+  assert.throws(verify, /missing_or_duplicate_deep_read/);
+  const tail = zlib.zstdCompressSync('{}\n');
+  for (let i = 1; i < tail.length; i++) {
+    fs.writeFileSync(packed, Buffer.concat([complete, tail.subarray(0, i)]));
+    assert.throws(verify, /invalid_zstd_journal/);
+  }
+});
+
 test('Desktop journal verifies delivery only, without inferring GUI consent or printing private content', async t => {
   const { verifyDesktop } = require('../benchmarks/evaluation/desktop.cjs');
   const result = await coreResult();
@@ -197,6 +233,9 @@ test('Desktop journal verifies delivery only, without inferring GUI consent or p
   fs.copyFileSync(SOURCE, input);
   const proof = verifyDesktop(work, file);
   assert.equal(proof.deliveryVerified, true);
+  assert.equal(proof.requestedProvider, 'deepseek-official');
+  assert.throws(() => verifyDesktop(work, file, 'deepseek-account'), /wrong_route/);
+  assert.throws(() => verifyDesktop(work, file, 'unknown'), /invalid_expected_provider/);
   assert.equal(proof.guiAuthorization, 'pending');
   assert.equal(proof.hostVersion, 'pending');
   assert.equal(proof.installedPackage, 'pending');
@@ -223,6 +262,16 @@ test('Desktop journal verifies delivery only, without inferring GUI consent or p
   assert.throws(() => verifyDesktop(work, file), /bad_call_id/);
   mutate(rows => { rows[2].data.message.content[0].text = rows[2].data.message.content[0].text.replace('dsh-managed', 'deepseek'); });
   assert.throws(() => verifyDesktop(work, file), /wrong_route/);
+  mutate(rows => {
+    const entry = rows[2].data.message.content[0];
+    const value = JSON.parse(entry.text);
+    value.modelProvider.requestedRoute.provider = 'deepseek-account';
+    entry.text = JSON.stringify(value);
+  });
+  assert.throws(() => verifyDesktop(work, file), /wrong_route/);
+  const account = verifyDesktop(work, file, 'deepseek-account');
+  assert.equal(account.requestedProvider, 'deepseek-account');
+  assert.equal(account.guiAuthorization, 'pending');
   mutate(() => {});
   fs.appendFileSync(input, 'extra');
   assert.throws(() => verifyDesktop(work, file), /wrong_fixture/);
@@ -272,6 +321,39 @@ test('v1 DSH rejects a missing tool call, a handwritten or altered note, and the
   })), /parent-session deep_read_summarize/);
 });
 
+test('public smoke diagnostics distinguish parent receipts without exporting rejected notes or session data', async t => {
+  const result = await coreResult();
+  const secret = 'private local text';
+  function rejected(input, expected) {
+    assert.throws(() => verifyDshRun(input), err => {
+      assert.equal(smokeFailure(err), 'DSH parent delivery failed (' + expected + ').');
+      return true;
+    });
+  }
+  rejected(dshEvidence(t, result, { diskNote: result.note + secret }), 'saved_note_mismatch');
+  rejected(dshEvidence(t, result, { omit: 'deep_read_summarize' }), 'missing_tool_call');
+  const input = dshEvidence(t, result);
+  rejected({ ...input, stdout: stream([], 'cancelled') }, 'incomplete_session');
+  rejected({ ...input, stdout: secret }, 'unreadable_session');
+  const log = path.join(input.sessions, 'project', sessionId, 'session.v4.jsonl');
+  const rows = fs.readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  function change(cb) {
+    const copy = structuredClone(rows);
+    cb(copy);
+    fs.writeFileSync(log, copy.map(row => JSON.stringify(row)).join('\n'));
+  }
+  change(r => { r[0].id = secret; });
+  rejected(input, 'journal_session_mismatch');
+  change(r => { r[2].data.message.content[0].text = JSON.stringify({ ok: false, error: secret }); });
+  rejected(input, 'missing_tool_result');
+  change(r => { r[3].data.arguments = secret; });
+  rejected(input, 'unreadable_tool_arguments');
+  fs.unlinkSync(log);
+  rejected(input, 'missing_or_duplicate_journal');
+  const unknown = Object.assign(new Error(secret), { code: 'saved_note_mismatch' });
+  assert.equal(smokeFailure(unknown), 'Runtime or delivery proof was invalid.');
+});
+
 test('v1 verification rejects old responses, false quality, and shifted physical lines even if reported verified', async () => {
   const result = await coreResult();
   const source = fixtureProof(fs.readFileSync(SOURCE));
@@ -295,6 +377,33 @@ test('v1 verification rejects old responses, false quality, and shifted physical
   assert.throws(() => verifyReading(correctButNotRequired, source, 'dsh-managed'), /missing the expected public-fixture/);
 });
 
+test('v1 smoke reports failed quality checks without publishing untrusted details or changing the verdict', async () => {
+  const result = await coreResult();
+  const source = fixtureProof(fs.readFileSync(SOURCE));
+  const secret = 'private-child-detail';
+  function rejected(change, categories) {
+    assert.throws(() => verifyReading({ ...result, ...change }, source, 'deepseek'), error =>
+      error.message === 'Core quality or source coverage did not pass (' + categories + ').');
+  }
+  rejected({ sourceStatus: secret }, 'source');
+  rejected({ coverageComplete: false, failedChunks: [secret] }, 'coverage, failed_chunks');
+  rejected({ failedChunks: null }, 'missing_chunk_receipt');
+  rejected({ qualityPassed: false, issues: [secret], citationVerification: secret }, 'quality, citations');
+  rejected({ qualityPassed: false, citationVerification: 'mismatch', note: secret,
+    issues: ['分块 1 的核验摘录与原文不符（' + secret + '）。', null] },
+  'quality, structure, citation_mismatch, excerpt');
+  rejected({ qualityPassed: false, issues: ['原文核验失败（verify / ' + secret + '）。'] }, 'quality, review');
+  rejected({ qualityPassed: false, issues: ['frontmatter 字段缺失或不符合本次模板：' + secret] }, 'quality, metadata');
+  rejected({ qualityPassed: false, issues: { message: secret } }, 'quality');
+  rejected({ qualityPassed: null, note: null, citationVerification: 'unverified' },
+    'quality, structure, citation_unverified');
+  rejected({ qualityPassed: false, citationVerification: 'unverified', citationReason: 'missing_evidence',
+    issues: ['关键引用缺少对应的原文核验记录：' + secret, '笔记中的引文缺少可核验的原文行号。'] },
+    'quality, citation_unverified, missing_evidence, missing_locator');
+  rejected({ qualityPassed: false, citationVerification: 'unverified', citationReason: secret, issues: [secret] },
+    'quality, citation_unverified');
+});
+
 test('v1 CLI requires a successful save receipt, direct model evidence and valid Core result JSON', async t => {
   const result = await coreResult();
   const file = path.join(tempDir(t), 'result.json');
@@ -313,6 +422,39 @@ test('v1 CLI requires a successful save receipt, direct model evidence and valid
   assert.deepEqual(proof.modelCalls[0].route, route);
   assert.deepEqual(proof.modelCalls[0].usage, usage);
   assert.throws(() => verifyCliRun({ ...args, run: { ...run, stderr: '' } }), /did not confirm saving/);
+});
+
+test('CLI failure diagnostics distinguish process, reading and delivery errors without publishing stderr', t => {
+  const file = path.join(tempDir(t), 'private-name.json');
+  const secret = 'private-child-detail';
+  const run = { status: 1, stdout: '', stderr: secret };
+  const fails = (overrides, expected) => {
+    assert.throws(() => verifyCliRun({ run: { ...run, ...overrides }, file }), error => {
+      assert.match(error.message, expected);
+      assert.ok(!error.message.includes(secret) && !error.message.includes(file));
+      return true;
+    });
+  };
+  fails({ error: { code: 'ETIMEDOUT', message: secret } }, /timed out/);
+  fails({ status: 2 }, /arguments/);
+  fails({ stderr: secret + '\r\n[deepread] classify auth_failed. ' + secret + '\r\n' }, /classify \(auth_failed\)/);
+  const denied = '[deepread] classify policy_denied. ';
+  const balance = 'The DeepSeek account has insufficient balance.';
+  fails({ stderr: secret + '\n' + denied + balance + '\n' }, /classify \(policy_denied, provider request denied\)\.$/);
+  fails({ stderr: denied + 'A redirect from the fixed DeepSeek endpoint was refused.' }, /policy_denied, redirect refused/);
+  fails({ stderr: denied + 'The host has not authorized this source for DeepSeek.' }, /policy_denied, source not authorized/);
+  fails({ stderr: denied + 'The host did not authorize model access to the source.' }, /policy_denied, source not authorized/);
+  fails({ stderr: denied + 'The model declined the request.' }, /policy_denied, model declined/);
+  fails({ stderr: denied + balance + secret }, /classify \(policy_denied\)\.$/);
+  fails({ stderr: denied + secret + balance }, /classify \(policy_denied\)\.$/);
+  fails({ stderr: '[deepread] secretstage auth_failed. ' + secret }, /exited unsuccessfully/);
+  fails({ stderr: '[deepread] map secretcode. ' + secret }, /exited unsuccessfully/);
+  fails({ stderr: '[deepread] Access to the output was denied.\n' }, /access the output/);
+  const saved = { status: 0, stderr: '[deepread] Saved ' + JSON.stringify(file) + '.\n' };
+  fails({ ...saved, stdout: secret }, /stdout/);
+  fails(saved, /no matching result/);
+  fs.writeFileSync(file, secret);
+  fails(saved, /not valid JSON/);
 });
 
 test('the same version installed with different bytes cannot satisfy the candidate package proof', t => {

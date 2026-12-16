@@ -182,6 +182,7 @@ test('Core renders deterministic standard and concise templates and preserves fr
         fmProfile, fastMode: options.fastMode, requireCitations: true, citationLocation: '原文行号'
       });
       const rendered = template.lines.join('\n');
+      assert.match(rendered, /^> 一句话核心概括。$/m);
       assert.equal(template.title, '示例 笔记');
       assert.equal(template.suggestedName, '示例 笔记.md');
       assert.deepEqual([...rendered.matchAll(/^## (\d+)\./gm)].map(match => Number(match[1])),

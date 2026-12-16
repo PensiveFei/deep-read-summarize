@@ -95,7 +95,9 @@ When an identifiable note is extracted from a wrapper, the optional `draftContex
 
 ### Local text reading and the Node CLI
 
-Starting with 0.9.0, DSH and the Node CLI share DeepRead Core. The host handles file access, authorization, and delivery. The Model Provider handles model calls. Both hosts can use the same direct DeepSeek Provider, and DSH can switch between managed and direct reading. The shared path accepts one local UTF-8 `.txt`, `.md`, or `.markdown` file.
+This section applies to 0.9.0 and later. Check the latest published version with `npm view deep-read-summarize version`. If it still shows 0.8.2, keep using the existing DSH workflow. To test a local candidate, replace `deep-read-summarize@0.9.0` in the install command below with the path to the verified `.tgz` file.
+
+DSH and the Node CLI share DeepRead Core. The host handles file access, authorization, and delivery. The Model Provider handles model calls. Both hosts can use the same direct DeepSeek Provider, and DSH can switch between managed and direct reading. The shared path accepts one local UTF-8 `.txt`, `.md`, or `.markdown` file.
 
 | Host | Reading provider | How to enable |
 | --- | --- | --- |

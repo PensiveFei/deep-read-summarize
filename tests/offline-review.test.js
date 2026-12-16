@@ -62,6 +62,22 @@ test('a leading rule cannot expose a fenced note header, warnings or creation da
   assert.throws(() => body(raw.slice(0, -3)), /Unmasked/);
 });
 
+test('a body mistaken for YAML stays reviewable without exposing footer notices or changing its hash', () => {
+  const run = mock('direct');
+  const visible = '# 《Sample》深度精读笔记\n> Summary\n\n## 1. 概述\nA\n## 2. 结构\nB\n## 3. 术语\nC\n## 4. 引用\nD\n---';
+  const raw = '--- \n' + visible + '\n\n> **质量提示：本笔记未通过检查，请对照原文复核。**\n>\n> - private\n\n' +
+    '> 来源状态：完整\n\n*笔记整理于 2026-01-01*';
+  run.results[first.id].note = raw;
+  const row = prepare([run], corpus, digest).rows[0];
+  assert.equal(row.text, visible);
+  assert.equal(row.hash, sha(raw));
+  assert.equal(body(raw.replace(/\n/g, '\r\n')), visible);
+  for (const bad of [raw.replace('## 2.', 'title: "unmasked"\n## 2.'), raw.replace('## 2.', '---\n## 2.'),
+    raw.replace('> - private', 'private'), raw + '\nextra']) {
+    assert.throws(() => body(bad), /Unmasked/);
+  }
+});
+
 test('review scoring ignores drafts, binds hashes and resolves the original randomized order', t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'review-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
