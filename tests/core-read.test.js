@@ -1157,7 +1157,46 @@ test('a long opening line and its exception keep separate verbatim locators thro
   ]);
 });
 
-test('transcript examples keep literal text and the physical line, including during repair', async () => {
+function bindTranscript(f, rows) {
+  const sha256 = require('node:crypto').createHash('sha256').update(rows.join('\n')).digest('hex');
+  f.ports.source = {
+    async acquire() { return { id: 'transcript', sha256, lineCount: rows.length, status: 'complete' }; },
+    async readLines() { return { snapshotId: 'transcript', sha256, complete: true,
+      lines: rows.map((text, index) => ({ number: index + 1, text })) }; },
+    async confirm() { return { snapshotIntact: true, inputStable: true }; }
+  };
+}
+
+test('transcript selections copy the exact clock and spacing before independent source verification', async () => {
+  const quote = '[0:18:32.500]\t  讲者随后介绍了三个新的设计方案。';
+  const rows = ['演示记录', '[00:02:00]', '[00:12:30] 好。', quote + '稍后再比较。'];
+  for (const changed of [false, true]) {
+    const f = await setup({ typeHint: 'video', options: { maxChunks: 1, contextBudget: false }, generate(call) {
+      if (call.phase === 'map') return textReply('演示记录');
+      const literal = '> “' + quote + '”（原文第 4 行）';
+      if (call.phase === 'reduce') {
+        assert.ok(call.messages[1].content.includes('> {{摘录B}} → ' + literal));
+        return textReply(draftFrom(call, { citationLine: null }).replace('无直接引文。', '> {{摘录B}}'));
+      }
+      assert.equal(call.phase, 'verify');
+      assert.ok(call.messages[1].content.includes(literal));
+      const sourceQuote = changed ? quote.replace('32.500', '32.501') : quote;
+      return { status: 'completed', output: { kind: 'json', value: {
+        sourceChecked: true, coverage: true, citationsReal: true, terminologyConsistent: true, languageConsistent: true,
+        issues: [], chunkChecks: [{ chunkId: '1', startLine: 1, endLine: 4, sourceExcerpt: rows[0], covered: true }],
+        citationChecks: [{ chunkId: '1', startLine: 4, endLine: 4, quote, sourceQuote, location: '原文第 4 行', verified: true }]
+      } }, ...observation };
+    } });
+    bindTranscript(f, rows);
+    const result = await f.read();
+    assert.deepEqual(phases(f), ['map', 'reduce', 'verify']);
+    assert.ok(result.note.includes(quote));
+    assert.equal(result.qualityPassed, !changed, result.issues.join('\n'));
+    assert.equal(result.citationVerification === 'verified', !changed);
+  }
+});
+
+test('transcript examples retain the clock, and a reviewed literal substring remains valid during repair', async () => {
   const quote = 'There is a ten-minute break between the sessions.';
   const rows = ['[00:00:00] Example workshop', '[00:00:12] ' + quote];
   const example = '> “' + quote + '”（原文第 2 行）';
@@ -1174,17 +1213,13 @@ test('transcript examples keep literal text and the physical line, including dur
           sourceQuote: rows[1], location: '原文第 2 行', verified: true }] : []
       } }, ...observation };
     } });
-  const sha256 = require('node:crypto').createHash('sha256').update(rows.join('\n')).digest('hex');
-  f.ports.source = {
-    async acquire() { return { id: 'transcript', sha256, lineCount: 2, status: 'complete' }; },
-    async readLines() { return { snapshotId: 'transcript', sha256, complete: true,
-      lines: rows.map((text, index) => ({ number: index + 1, text })) }; },
-    async confirm() { return { snapshotIntact: true, inputStable: true }; }
-  };
+  bindTranscript(f, rows);
   const result = await f.read();
   assert.equal(result.qualityPassed, true, result.issues?.join('\n') || result.error?.message);
   assert.deepEqual(phases(f), ['map', 'reduce', 'verify', 'repair', 'verify']);
-  for (const phase of ['reduce', 'repair']) assert.ok(attempts(f, phase)[0].messages[1].content.includes(example));
+  for (const phase of ['reduce', 'repair']) {
+    assert.ok(attempts(f, phase)[0].messages[1].content.includes('> “' + rows[1] + '”（原文第 2 行）'));
+  }
   assert.match(attempts(f, 'verify')[0].messages[0].content, /sourceExcerpt.*不拼接/);
   assert.deepEqual(result.citations, [{ quote, location: { startLine: 2, endLine: 2 }, status: 'verified' }]);
 });
