@@ -465,17 +465,23 @@ test('Core supplies the trusted header for a Markdown body and checks any return
   }
 });
 
-test('a copied template placeholder fails even if the reviewer approves and citations are optional', async () => {
-  const f = await setup({ model: { contextWindow: 8192 }, options: { requireCitations: false },
-    generate(call, _, next) {
-      if (call.phase !== 'reduce') return next();
-      return textReply(call.messages[1].content.split('模板：\n')[1].split(/\n(?:各块笔记|带物理行号的原文数据)：/)[0]);
-    } });
-  const result = await f.read();
-  assert.equal(result.status, 'completed');
-  assert.equal(result.qualityPassed, false);
-  assert.match(result.issues.join('\n'), /一句话核心概括/);
-  assert.equal(attempts(f, 'repair').length, 0);
+test('a summary instruction stays out of the draft template and an echoed placeholder still fails review', async () => {
+  for (const requireCitations of [false, true]) {
+    const f = await setup({ model: { contextWindow: 8192 }, options: { requireCitations },
+      generate(call, _, next) {
+        if (call.phase !== 'reduce') return next();
+        const draft = draftFrom(call, { citationLine: requireCitations ? 1 : null });
+        return textReply(draft.replace('## 1. 概述', '> 一句话核心概括。\n\n## 1. 概述'));
+      } });
+    const result = await f.read();
+    const [system, user] = attempts(f, 'reduce')[0].messages;
+    assert.doesNotMatch(user.content, /^> 一句话核心概括。$/m);
+    assert.match(system.content, /一级标题后.*一句.*概括/);
+    assert.equal(result.status, 'completed');
+    assert.equal(result.qualityPassed, false);
+    assert.match(result.issues.join('\n'), /一句话核心概括/);
+    assert.equal(attempts(f, 'repair').length, 0);
+  }
 });
 
 test('local inputs keep the supplied source fields even when an excerpt mentions a website', async () => {
@@ -581,6 +587,7 @@ test('a short complete source grounds the final draft, with a budget fallback an
     assert.equal(result.status, 'completed', mode + ': ' + result.error?.message);
     const [system, user] = attempts(f, 'reduce')[0].messages;
     assert.deepEqual(phases(f), ['map', 'reduce', 'verify']);
+    assert.doesNotMatch(user.content, /^> 一句话核心概括。$/m);
     const primary = ['complete', 'literal', 'optional'].includes(mode);
     assert.equal(user.content.includes('A secondary interpretation.'), !primary);
     assert.equal(user.content.includes('> invented.'), !primary);
