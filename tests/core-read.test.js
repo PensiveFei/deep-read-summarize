@@ -644,6 +644,37 @@ test('selection variants cannot be reused or hide a modifier or a different loca
   }
 });
 
+test('a complete menu echo binds both sides and consumes the selection once', () => {
+  const literal = '> “Original”（原文第 1 行）', tag = '> {{摘录A}}';
+  const h = '# T\n## 4. 关键引用\n';
+  const render = s => renderDraft(h + s, [], ['Original'], new Map([[tag, literal]]));
+  for (const start of [tag, '{{摘录A}}']) {
+    const exact = start + ' → ' + literal;
+    assert.ok(render(exact).endsWith(h + literal));
+    assert.ok(render(exact + '\n' + tag).endsWith(literal + '\n' + tag));
+    for (const bad of [exact.replace('Original', 'Changed'), exact.replace('1 行', '2 行'),
+      exact.replace('摘录A', '摘录B'), exact + '。', exact + '（原文第 2 行）']) {
+      assert.ok(render(bad).endsWith(h + bad));
+    }
+  }
+});
+
+test('a duplicate footer rule must enclose only unique selections before the trusted dated footer', () => {
+  const literal = '> “Original”（原文第 1 行）', tag = '> {{摘录A}}';
+  const h = '## 4. 关键引用', footer = '---\n*笔记整理于 2026-12-16*';
+  const render = body => renderDraft('# T\n' + body, ['---', 'date: 2026-12-16', '---'], ['Original'], new Map([[tag, literal]]));
+  const draft = [h, '---', '{{摘录A}}', footer].join('\n');
+  const expected = [h, '', literal, footer].join('\n');
+  for (const newline of ['\n', '\r\n']) {
+    assert.ok(render(draft.replace(/\n/g, newline)).endsWith(expected.replace(/\n/g, newline)));
+  }
+  for (const bad of [draft.replace('12-16', '12-15'), draft + '\n后记', draft.replace(footer, '---'),
+    draft.replace(footer, tag + '\n' + footer), draft.replace(footer, literal + '\n' + footer),
+    draft.replace(footer, '额外结论\n' + footer), draft.replace(h, '## 5. 其他')]) {
+    assert.ok(render(bad).endsWith(bad), bad);
+  }
+});
+
 test('only a misplaced trusted footer before a complete selection block in empty section four can move', () => {
   const rows = ['First source line.', 'Second source line.'];
   const a = '> “First source line.”（原文第 1 行）', b = '> “Second source line.”（原文第 2 行）';
