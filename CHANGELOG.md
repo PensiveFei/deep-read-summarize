@@ -5,7 +5,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
-## [0.9.0] — 2026-12-15
+## [0.9.0] — 待发布
 
 新增可选的本地文本精读和 Node CLI，DSH 默认工作流保持不变。
 
@@ -14,7 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - 按原文行号核对直接引文与分块摘录。处理模型把整篇笔记序列化或包在 Markdown 围栏中的情况，保留核验失败提示。修复转写结果长度相同但字节不同时的缓存评测误判。
 - 本版新增路径覆盖 DSH headless 与 Node CLI。DSH Desktop 新路径仍处于试验阶段。原有下载、解析和转写继续使用原工作流。运行时质检不代表已完成人工语义复核。
 
-[配置、文件授权与示例](https://github.com/PensiveFei/deep-read-summarize/blob/v0.9.0/README.md#本地文本精读与-node-cli) · [迁移记录 #26](https://github.com/PensiveFei/deep-read-summarize/pull/26)
+[配置、文件授权与示例](https://github.com/PensiveFei/deep-read-summarize/blob/main/README.md#本地文本精读与-node-cli) · [迁移记录 #26](https://github.com/PensiveFei/deep-read-summarize/pull/26)
 
 ## [0.8.2] — 2026-12-12
 

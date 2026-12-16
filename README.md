@@ -95,7 +95,9 @@ https://arxiv.org/abs/2307.09042
 
 ### 本地文本精读与 Node CLI
 
-从 0.9.0 起，DSH 和 Node CLI 共用 DeepRead Core。宿主负责读取来源、授权和交付，Model Provider 负责模型调用。将宿主从 DSH 换成 CLI 时可以继续使用同一个直连 DeepSeek Provider。在 DSH 内可独立切换托管和直连路线。共同入口处理单个本地 UTF-8 `.txt`、`.md` 或 `.markdown` 文件。
+本节适用于 0.9.0 及以上版本。可用 `npm view deep-read-summarize version` 查看 npm 最新版。若仍显示 0.8.2，请继续使用原有 DSH 工作流。测试本地候选包时，将下方安装命令中的 `deep-read-summarize@0.9.0` 换成已核对的 `.tgz` 文件路径。
+
+DSH 和 Node CLI 共用 DeepRead Core。宿主负责读取来源、授权和交付，Model Provider 负责模型调用。将宿主从 DSH 换成 CLI 时可以继续使用同一个直连 DeepSeek Provider。在 DSH 内可独立切换托管和直连路线。共同入口处理单个本地 UTF-8 `.txt`、`.md` 或 `.markdown` 文件。
 
 | 宿主 | 精读 Provider | 启用方式 |
 | --- | --- | --- |
