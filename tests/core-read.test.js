@@ -681,7 +681,8 @@ test('a bare selection in hidden HTML never becomes a source quotation', async (
 });
 
 test('a multiline hidden container cannot supply the only citation, even as literal text', async () => {
-  for (const open of ['<div\n  hidden>', '<div id="x"\r\n  style=\r\n"display:none">', '<div\n    HIDDEN="hidden">']) {
+  for (const open of ['<div\n  hidden>', '<div id="x"\r\n  style=\r\n"display:none">', '<div\n    HIDDEN="hidden">',
+    '<div hidden>\n<div>content</div>', '<div style="visibility: hidden">\n<div>\n</div>']) {
     for (const content of ['{{摘录A}}', '> {{摘录A}}', '> “' + replay.QUOTE + '”（原文第 1 行）']) {
       const block = [open, content, '</div>'].join('\n');
       const f = await setup({ options: { contextBudget: false }, generate(call, _, next) {
@@ -701,6 +702,21 @@ test('hidden markup leaves separate visible evidence intact', () => {
   const body = '# T\n## 4. 引用\n<div\n id="x" hidden>\n' + tag + '\n</div>\n<div\n class="info">\n';
   const out = renderDraft(body + tag + '\n</div>', [], ['Original'], new Map([[tag, literal]]));
   assert.ok(out.endsWith(body + literal + '\n</div>'));
+  const after = '\n<div\n  hidden>\n{{摘录B}}\n</div>';
+  const before = '# T\n## 4. 引用\n';
+  const offered = new Map([[tag, literal], ['> {{摘录B}}', '> “Second”（原文第 2 行）']]);
+  assert.ok(renderDraft(before + tag + after, [], ['Original', 'Second'], offered).endsWith(before + literal + after));
+});
+
+test('a visible styled block cannot hide an unsupported quote or an invalid selection', async () => {
+  for (const content of ['> “不存在的引文”（原文第 2 行）', '{{摘录Z}}']) {
+    const f = await setup({ options: { contextBudget: false }, generate(call, _, next) {
+      return call.phase === 'reduce'
+        ? textReply(draftFrom(call, { suffix: '<div style="color:red">\n' + content + '\n</div>' })) : next();
+    } });
+    const result = await f.read();
+    assert.equal(result.qualityPassed, false, content);
+  }
 });
 
 test('a code example in an HTML block or quote is neither a selection nor evidence', async () => {
