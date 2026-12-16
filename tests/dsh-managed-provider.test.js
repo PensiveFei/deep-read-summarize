@@ -54,7 +54,7 @@ function fixture({ result, onDispose, onStart, parent, llm, now, maxInFlight } =
   };
   const executor = createDshManagedExecutor({ engine, parent: caller, llm, now, maxInFlight, modelRef: MODEL_REF });
   const provider = createManagedProvider({ executor, id: 'fixture-delegate' });
-  return { provider, caller, starts, disposals };
+  return { provider, caller, starts, disposals, executor };
 }
 
 const noObservation = { route: null, usage: null };
@@ -112,6 +112,47 @@ test('DSH binds the session route and declares only reported capacities and an e
   assert.equal(result.usage, null);
   assert.equal(metadataCalls, 1);
   assert.deepEqual(f.disposals, f.starts);
+});
+
+test('Desktop binds the active request header once when the parent has no model selection API', async () => {
+  const signal = new AbortController().signal;
+  let reads = 0;
+  const config = { ...ROUTE, maxTokens: 100, reasoningEffort: 'high' };
+  const parent = {
+    options: { provider: 'initial', model: 'initial' },
+    session: { requestHeader() { reads++; return { config }; } }
+  };
+  const f = fixture({ parent });
+  const profile = await f.provider.describeModel(MODEL_REF, signal);
+  assert.deepEqual(profile.resolvedRoute, { ...ROUTE, revision: null });
+  config.model = 'later';
+  const result = await f.provider.generate(request(), signal);
+  assert.equal(reads, 1);
+  assert.deepEqual(f.executor.getRequestedRoute(), ROUTE);
+  assert.deepEqual(f.starts[0].args.route, ROUTE);
+  assert.equal(result.route, null, 'the parent route does not identify the child response');
+});
+
+test('Desktop never combines partial routes, or replaces the current selection with a stale header', async () => {
+  const signal = new AbortController().signal;
+  const stale = { requestHeader() { throw new Error('must not inspect older requests'); } };
+  const current = fixture({ parent: { model: { current: () => ROUTE }, session: stale } });
+  await current.provider.generate(request(), signal);
+  assert.deepEqual(current.starts[0].args.route, ROUTE);
+  for (const parent of [
+    { session: { requestHeader: () => undefined }, options: ROUTE },
+    { session: { requestHeader: () => ({ config: { ...ROUTE, model: ' ' } }) } },
+    { session: { requestHeader: () => ({ config: { model: ROUTE.model } }) } },
+    { session: { requestHeader() { throw new Error('metadata unavailable'); } } },
+    { model: { current: () => undefined }, session: { requestHeader: () => ({ config: ROUTE }) } }
+  ]) {
+    const f = fixture({ parent });
+    const result = await f.provider.generate(request(), signal);
+    assert.equal(result.status, 'completed');
+    assert.equal(f.executor.getRequestedRoute(), null);
+    assert.equal(f.starts[0].args.route, undefined);
+    assert.equal(result.route, null);
+  }
 });
 
 test('the staged text call sends plain args to one child and preserves the full reply and measured metadata', async () => {

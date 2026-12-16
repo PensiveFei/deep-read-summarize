@@ -375,6 +375,46 @@ test('Core supplies the trusted header for a Markdown body and checks any return
   }
 });
 
+test('a copied template placeholder fails even if the reviewer approves and citations are optional', async () => {
+  const f = await setup({ model: { contextWindow: 8192 }, options: { requireCitations: false },
+    generate(call, _, next) {
+      if (call.phase !== 'reduce') return next();
+      return textReply(call.messages[1].content.split('模板：\n')[1].split('\n各块笔记：')[0]);
+    } });
+  const result = await f.read();
+  assert.equal(result.status, 'completed');
+  assert.equal(result.qualityPassed, false);
+  assert.match(result.issues.join('\n'), /一句话核心概括/);
+  assert.equal(attempts(f, 'repair').length, 0);
+});
+
+test('local inputs keep the supplied source fields even when an excerpt mentions a website', async () => {
+  for (const frontmatter of ['obsidian', 'generic', 'minimal']) {
+    const key = frontmatter === 'obsidian' ? 'url' : 'sourceUrl';
+    const f = await setup({ model: { contextWindow: 8192 }, options: { frontmatter },
+      generate(call, _, next) {
+        if (call.phase !== 'reduce') return next();
+        return textReply(draftFrom(call).replace(key + ': ""', key + ': "https://example.org/"'));
+      } });
+    const result = await f.read();
+    assert.equal(result.qualityPassed, false);
+    assert.ok(result.issues.some(issue => issue.includes('frontmatter') && issue.includes(key)));
+    assert.equal(attempts(f, 'repair').length, 0);
+  }
+});
+
+test('body-only drafts receive the local header and may discuss a placeholder inside a section', async () => {
+  const f = await setup({ model: { contextWindow: 8192 }, generate(call, _, next) {
+    if (call.phase !== 'reduce') return next();
+    const body = draftFrom(call).replace(/^---\n[\s\S]*?\n---\n/, '');
+    return textReply(body.replace('## 2. 结构', '> 一句话核心概括。\n\n## 2. 结构'));
+  } });
+  const result = await f.read();
+  assert.match(attempts(f, 'reduce')[0].messages[0].content, /YAML 由系统添加/);
+  assert.equal(result.qualityPassed, true, result.issues.join('\n'));
+  assert.match(result.note, /^url: ""$/m);
+});
+
 test('when citations are optional, a draft with no quotations reports not_applicable', async () => {
   const f = await setup({ options: { requireCitations: false }, model: { contextWindow: 8192 },
     generate: (call, _, next) => call.phase === 'reduce' ? textReply(draftFrom(call, { citationLine: null })) : next() });
