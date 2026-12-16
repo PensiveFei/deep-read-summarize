@@ -948,6 +948,32 @@ test('Reduce can copy a literal excerpt with its original physical line', async 
     { quote, location: { startLine: 3, endLine: 3 }, status: 'verified' });
 });
 
+test('a brace-free blockquote selection requires one unambiguous whole-source offer in section four', () => {
+  const text = 'Only the author’s words.';
+  const source = ['', text, ''];
+  const literal = '> “' + text + '”（原文第 2 行）';
+  const tag = '> {{摘录A}}';
+  const offered = new Map([[tag, literal]]);
+  const short = '> 摘录A';
+  const heading = '# T\n## 4. 关键引用\n';
+  const render = (body, lines = source, choices = offered) =>
+    renderDraft(heading + body, ['---', 'title: T', '---'], lines, choices);
+  assert.ok(render(short).endsWith(literal));
+  assert.ok(render(short + '\r\n---\r\nEnd').endsWith(literal + '\r\n---\r\nEnd'));
+  assert.ok(render(short + '\n' + tag).endsWith(literal + '\n' + tag));
+  assert.ok(render(tag + '\n' + short).endsWith(literal + '\n' + short));
+  for (const body of ['摘录A', '> 摘录B', '> “摘录A”', short + '（原文第 5 行）', short + ' — more',
+    '~~~\n' + short + '\n~~~', '<template>\n' + short + '\n</template>', '## 5. 解读\n' + short]) {
+    assert.ok(render(body).endsWith(body));
+  }
+  assert.ok(render(short, source, new Map()).endsWith(short));
+  assert.ok(render(short, source, new Map([...offered, ['> {{摘录B}}', literal]])).endsWith(short));
+  assert.ok(render(short, ['Title', text]).endsWith(short));
+  assert.ok(render(short, [text]).endsWith(short));
+  const collision = '原文讨论摘录A的用法。';
+  assert.ok(render(short, [collision], new Map([[tag, '> “' + collision + '”（原文第 1 行）']])).endsWith(short));
+});
+
 test('only an exact whole-source alternative to an offered selection gets its physical line before review', async () => {
   const quote = 'The station’s afternoon reading was stable.';
   const bare = '> “' + quote + '”';
@@ -968,10 +994,10 @@ test('only an exact whole-source alternative to an offered selection gets its ph
   assert.ok(render(bare, [quote, quote]).endsWith(bare));
   assert.ok(render(bare, [quote]).endsWith(bare));
   assert.ok(render(bare, lines, new Map()).endsWith(bare));
-  for (const altered of [false, true]) {
+  for (const [draft, altered] of [[bare, false], [bare, true], ['> 摘录A', false], ['> 摘录A', true]]) {
     const f = await setup({ options: { maxChunks: 1, contextBudget: false }, generate(call) {
       if (call.phase === 'map') return textReply('Reading recorded.');
-      if (call.phase === 'reduce') return textReply(draftFrom(call, { citationLine: null }).replace('无直接引文。', bare));
+      if (call.phase === 'reduce') return textReply(draftFrom(call, { citationLine: null }).replace('无直接引文。', draft));
       assert.equal(call.phase, 'verify');
       assert.ok(call.messages[1].content.includes(row));
       assert.ok(call.messages[0].content.includes('\\u2019'));
