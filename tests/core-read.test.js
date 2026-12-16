@@ -563,6 +563,79 @@ test('an offered excerpt can only be selected once, on its own line in section f
   assert.ok(render(h + tag, new Map()).endsWith(tag));
 });
 
+test('bare and quoted selection lines share the offered identity and still undergo independent review', async () => {
+  for (const tag of ['{{摘录A}}', '> “{{摘录A}}”']) {
+    for (const reject of [false, true]) {
+      let audited = false;
+      const f = await setup({ options: { contextBudget: false }, generate(call, _, next) {
+        if (call.phase === 'reduce') return textReply(draftFrom(call, { citationLine: null }).replace('无直接引文。', tag));
+        if (call.phase === 'verify') {
+          audited = true;
+          assert.ok(!call.messages[1].content.includes('{{摘录'));
+          const value = reviewFrom(call);
+          if (reject) value.citationChecks = [];
+          return { status: 'completed', output: { kind: 'json', value }, ...observation };
+        }
+        return next();
+      } });
+      const result = await f.read();
+      assert.equal(audited, true);
+      assert.equal(result.qualityPassed, !reject, result.issues.join('\n'));
+      assert.ok(result.note.includes('> “' + replay.QUOTE + '”（原文第 1 行）'));
+    }
+  }
+});
+
+test('selection variants cannot be reused or hide a modifier or a different location', () => {
+  const row = 'Exact original.', literal = '> “' + row + '”（原文第 1 行）';
+  const offered = new Map([['> {{摘录A}}', literal]]);
+  const h = '# T\n## 4. 引用\n';
+  const render = body => renderDraft(h + body, ['---', 'title: T', '---'], [row], offered);
+  const duplicate = '\r\n> “{{摘录A}}”\r\n> {{摘录A}}';
+  assert.ok(render('{{摘录A}}' + duplicate).endsWith(literal + duplicate));
+  for (const body of ['{{摘录Z}}', '{{摘录A}}（原文第 2 行）', '> “{{摘录A}}”（原文第 1 行）',
+    '> “{{摘录A}}', '说法 {{摘录A}}', '{{摘录A}}{{摘录A}}', '    {{摘录A}}',
+    '~~~\n{{摘录A}}\n~~~', '<pre>\n{{摘录A}}\n</pre>', '---\n{{摘录A}}', '## 5. 后记\n{{摘录A}}']) {
+    assert.ok(render(body).endsWith(body), body);
+  }
+});
+
+test('only a misplaced trusted footer before a complete selection block in empty section four can move', () => {
+  const rows = ['First source line.', 'Second source line.'];
+  const a = '> “First source line.”（原文第 1 行）', b = '> “Second source line.”（原文第 2 行）';
+  const offered = new Map([['> {{摘录A}}', a], ['> {{摘录B}}', b]]);
+  const h = '## 4. 关键引用（仅关键结论，必须标注原文行号）';
+  const footer = '---\n*笔记整理于 2026-12-16*';
+  const tail = a + '\n> {{摘录B}}';
+  const render = body => renderDraft('# T\n' + body, ['---', 'title: T', 'created: 2026-12-16', '---'], rows, offered);
+  const doc = [h, footer, '', tail].join('\n');
+  const expected = [h, '', a, b, footer].join('\n');
+  assert.ok(render(doc).endsWith(expected));
+  assert.ok(render(doc + '\n\n').endsWith(expected + '\n\n'));
+  assert.ok(render(doc.replace(/\n/g, '\r\n')).endsWith(expected.replace(/\n/g, '\r\n')));
+  for (const body of [doc.replace('12-16', '12-15'), doc.replace(h, '## 1. 概述'), doc.replace(h, h + '\n正文'),
+    doc.replace(a, a.replace('第 1 行', '第 2 行')), doc + '\n后记', doc + '\n{{摘录B}}',
+    doc + '\n{{摘录A}}', doc + '\n{{摘录D}}', doc + '\n<!--注释-->', '~~~\n' + doc]) {
+    assert.ok(render(body).endsWith(body), body);
+  }
+});
+
+test('a bare selection in hidden HTML never becomes a source quotation', async () => {
+  for (const open of ['<template>', '<div hidden>', '<div id="example" hidden>', '<div style="display:none">']) {
+    const block = [open, '{{摘录A}}', open === '<template>' ? '</template>' : '</div>'].join('\n');
+    const f = await setup({ options: { contextBudget: false }, generate(call, _, next) {
+      return call.phase === 'reduce'
+        ? textReply(draftFrom(call, { citationLine: null }).replace('无直接引文。', block)) : next();
+    } });
+    const result = await f.read();
+    assert.ok(result.note.includes(block), open);
+    assert.equal(result.qualityPassed, false, open);
+    // The existing scanner can flag quoted HTML attribute values as
+    // unverified. None may supply evidence or expand the selected source.
+    assert.ok(result.citations.every(c => c.status !== 'verified' && c.quote !== replay.QUOTE), open);
+  }
+});
+
 test('a code example in an HTML block or quote is neither a selection nor evidence', async () => {
   const tag = '> {{摘录A}}';
   for (const [open, close] of [['>~~~', '>~~~'], ['>\x60\x60\x60text', '>\x60\x60\x60'], ['<pre>', '</pre>'],
