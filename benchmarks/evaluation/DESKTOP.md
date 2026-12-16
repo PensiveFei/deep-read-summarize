@@ -10,6 +10,8 @@
 node benchmarks/evaluation/desktop.cjs <测试工作目录> <本次会话JSONL路径>
 ```
 
+默认命令要求会话使用 `deepseek-official`。若单独测试桌面登录账号通道，在两个路径前加上 `--account`，只接受 `deepseek-account`。请按测试时选定的通道核对，分开记录两种回执，不能相互替代。`requestedProvider` 记录会话请求的通道，无法据此推断后端模型修订号。
+
 读取压缩日志需要 Node 提供 `zstdDecompressSync`，可用 Node 24 执行。无需更改宿主的会话存储设置。检查器在内存中拼接所有压缩帧，解压前后各限 32 MiB。回执的 `storedJournalSha256` 对应磁盘文件，`journalSha256` 对应完整 JSONL。若提示 `zstd_unavailable`，请换用支持该函数的 Node 版本。
 
 检查器只读指定的测试输入、输出、日志和仓库内公开样本。它校验单一会话内的调用顺序、成功回执、托管路由、来源、质量门槛、引文行号和回读内容。换行符和末尾一个换行按现有 smoke 规则归一化。正常退出只证明这份日志与落盘结果相符。

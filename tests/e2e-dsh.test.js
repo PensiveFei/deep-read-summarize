@@ -233,6 +233,9 @@ test('Desktop journal verifies delivery only, without inferring GUI consent or p
   fs.copyFileSync(SOURCE, input);
   const proof = verifyDesktop(work, file);
   assert.equal(proof.deliveryVerified, true);
+  assert.equal(proof.requestedProvider, 'deepseek-official');
+  assert.throws(() => verifyDesktop(work, file, 'deepseek-account'), /wrong_route/);
+  assert.throws(() => verifyDesktop(work, file, 'unknown'), /invalid_expected_provider/);
   assert.equal(proof.guiAuthorization, 'pending');
   assert.equal(proof.hostVersion, 'pending');
   assert.equal(proof.installedPackage, 'pending');
@@ -259,6 +262,16 @@ test('Desktop journal verifies delivery only, without inferring GUI consent or p
   assert.throws(() => verifyDesktop(work, file), /bad_call_id/);
   mutate(rows => { rows[2].data.message.content[0].text = rows[2].data.message.content[0].text.replace('dsh-managed', 'deepseek'); });
   assert.throws(() => verifyDesktop(work, file), /wrong_route/);
+  mutate(rows => {
+    const entry = rows[2].data.message.content[0];
+    const value = JSON.parse(entry.text);
+    value.modelProvider.requestedRoute.provider = 'deepseek-account';
+    entry.text = JSON.stringify(value);
+  });
+  assert.throws(() => verifyDesktop(work, file), /wrong_route/);
+  const account = verifyDesktop(work, file, 'deepseek-account');
+  assert.equal(account.requestedProvider, 'deepseek-account');
+  assert.equal(account.guiAuthorization, 'pending');
   mutate(() => {});
   fs.appendFileSync(input, 'extra');
   assert.throws(() => verifyDesktop(work, file), /wrong_fixture/);

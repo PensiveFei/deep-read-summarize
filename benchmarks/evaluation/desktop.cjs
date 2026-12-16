@@ -51,7 +51,8 @@ function readJournal(file) {
   return { stored, journal: Buffer.concat(chunks) };
 }
 
-function verifyDesktop(work, journalFile) {
+function verifyDesktop(work, journalFile, expectedProvider = 'deepseek-official') {
+  check(expectedProvider === 'deepseek-official' || expectedProvider === 'deepseek-account', 'invalid_expected_provider');
   work = fs.realpathSync.native(work);
   const input = path.join(work, 'input.md');
   const bytes = readFile(input);
@@ -96,7 +97,7 @@ function verifyDesktop(work, journalFile) {
   check(matches(value.filePath) && value.delivery?.status === 'returned' && same(value.note), 'wrong_delivery');
   const provider = value.modelProvider;
   check(provider?.id === 'dsh-managed' && provider.target?.mode === 'delegated' &&
-    provider.requestedRoute?.provider === 'deepseek-official' && typeof provider.requestedModel === 'string' &&
+    provider.requestedRoute?.provider === expectedProvider && typeof provider.requestedModel === 'string' &&
     provider.requestedModel.trim() && provider.requestedRoute.model === provider.requestedModel, 'wrong_route');
   const data = value.qualityEvidence;
   const verified = verifyReading({
@@ -116,15 +117,19 @@ function verifyDesktop(work, journalFile) {
     same(lines.map(l => l.text).join('\n')), 'incomplete_readback');
 
   return { deliveryVerified: true, guiAuthorization: 'pending', hostVersion: 'pending', installedPackage: 'pending',
-    storedJournalSha256: hashSourceBytes(stored),
+    requestedProvider: expectedProvider, storedJournalSha256: hashSourceBytes(stored),
     sourceSha256: source.sha256, noteSha256: hashSourceBytes(saved), journalSha256: hashSourceBytes(journal),
     contractVersion: verified.contractVersion, provider: 'dsh-managed', verifiedCitations: verified.citations.length };
 }
 
 if (require.main === module) {
   try {
-    check(process.argv.length === 4, 'expected_work_directory_and_session_jsonl');
-    console.log(JSON.stringify(verifyDesktop(process.argv[2], process.argv[3]), null, 2));
+    const args = process.argv.slice(2);
+    const account = args[0] === '--account';
+    if (account) args.shift();
+    check(args.length === 2 && !args[0].startsWith('--'), 'expected_work_directory_and_session_jsonl');
+    const expectedProvider = account ? 'deepseek-account' : 'deepseek-official';
+    console.log(JSON.stringify(verifyDesktop(args[0], args[1], expectedProvider), null, 2));
   } catch (err) {
     // A parser or OS exception may contain a private path or part of a session.
     console.error(/^[a-z_]{3,64}$/.test(err.message) ? err.message : 'unverified_desktop_delivery');
