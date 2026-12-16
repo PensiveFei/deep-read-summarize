@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { read } = require('../lib/core/read');
-const { decodeSerializedDraft, unwrapRuledDraft } = require('../lib/core/note');
+const { decodeSerializedDraft, unwrapRuledDraft, renderDraft } = require('../lib/core/note');
 const replay = require('./fixtures/f03/replay.cjs');
 
 const SOURCE_SHA256 = 'e262ea1f470478134fc6268395ed10802837f490465f452e4c4eed96000a8234';
@@ -333,6 +333,68 @@ test('a formatted review quote must agree with the note, physical row and origin
       if (mode === 'same') assert.equal(result.evidence.citationEvidence[0].quote, replay.QUOTE);
     });
   }
+});
+
+test('a reviewer may append a correct locator without copying the quotation marks', async t => {
+  for (const mode of ['exact', 'wrong line', 'wrong source', 'rejected', 'extra text', 'unclear prefix', 'line break']) {
+    await t.test(mode, async () => {
+      const f = await setup({ model: { contextWindow: 8192 }, async generate(call, _, next) {
+        const reply = await next();
+        if (call.phase !== 'verify') return reply;
+        const row = reply.output.value.citationChecks[0];
+        row.quote += (mode === 'line break' ? '\n' : '') + '（原文第 ' + (mode === 'wrong line' ? 2 : 1) + ' 行）';
+        if (mode === 'rejected') row.verified = false;
+        if (mode === 'wrong source') row.sourceQuote = '不同的原文';
+        if (mode === 'extra text') row.quote += '另有结论';
+        if (mode === 'unclear prefix') row.quote = '1: ' + row.quote;
+        Object.freeze(row);
+        return reply;
+      } });
+      const result = await f.read();
+      assert.equal(result.status, 'completed');
+      assert.equal(result.qualityPassed, mode === 'exact', result.issues.join('\n'));
+      if (mode === 'exact') {
+        assert.equal(result.citationVerification, 'verified');
+        assert.equal(result.evidence.citationEvidence[0].quote, replay.QUOTE);
+        assert.ok(result.note.includes('“' + replay.QUOTE + '”（原文第 1 行）'));
+      }
+    });
+  }
+});
+
+test('a complete numbered source row becomes a located quote before the independent review', async () => {
+  for (const reject of [false, true]) {
+    const f = await setup({ model: { contextWindow: 8192 }, async generate(call, _, next) {
+      if (call.phase === 'reduce') {
+        return textReply(draftFrom(call).replace('“' + replay.QUOTE + '”（原文第 1 行）', '> 1: ' + replay.QUOTE));
+      }
+      const reply = await next();
+      if (call.phase === 'verify' && reject) reply.output.value.citationChecks[0].verified = false;
+      return reply;
+    } });
+    const result = await f.read();
+    assert.equal(result.qualityPassed, !reject);
+    assert.match(attempts(f, 'verify')[0].messages[1].content, /> “.+”（原文第 1 行）/);
+    assert.ok(result.note.includes('> “' + replay.QUOTE + '”（原文第 1 行）'));
+  }
+});
+
+test('preserve source numbering, ambiguous credits, examples, and incorrect line numbers', () => {
+  const heading = '# T\r\n## 4. Citations\r\n';
+  const full = 'Quoted text.';
+  const quoted = '> 1: ' + full;
+  const render = (s, lines = [full]) => renderDraft(s, ['---', 'title: T', '---'], lines);
+  const valid = heading + quoted + '\r\n## 5. Analysis\r\n' + quoted;
+  assert.ok(render(valid).endsWith(heading + '> “Quoted text.”（原文第 1 行）\r\n## 5. Analysis\r\n' + quoted));
+  for (const text of ['> 2: ' + full, '> 1: Quoted', '> 1: Quoted text!', '> 01: ' + full,
+    '> 1: 2', '> 1: ' + full + ' (L2)', '~~~\n' + quoted + '\n~~~', '<!--\n' + quoted + '\n-->']) {
+    assert.ok(render(heading + text).endsWith(heading + text));
+  }
+  assert.ok(render(heading + quoted, [full, '1: ' + full]).endsWith(quoted));
+  assert.ok(render(heading + quoted, [full, '   1: ' + full]).endsWith(quoted));
+  assert.ok(render(heading + quoted, ['1: ' + full]).endsWith(quoted));
+  assert.ok(render(heading + '> 1: 2', ['2']).endsWith('> 1: 2'));
+  assert.ok(render('# T\n## 2. Structure\n' + quoted).endsWith(quoted));
 });
 
 test('a rule before a complete Markdown fence never bypasses draft validation', async () => {
