@@ -880,6 +880,55 @@ test('Reduce can copy a literal excerpt with its original physical line', async 
     { quote, location: { startLine: 3, endLine: 3 }, status: 'verified' });
 });
 
+test('only an exact whole-source alternative to an offered selection gets its physical line before review', async () => {
+  const quote = 'The station’s afternoon reading was stable.';
+  const bare = '> “' + quote + '”';
+  const row = bare + '（原文第 2 行）';
+  const tag = '> {{摘录A}}';
+  const lines = ['', quote, ''];
+  const offered = new Map([[tag, row]]);
+  const heading = '# T\n## 4. 引用\n';
+  const render = (body, source = lines, choices = offered) =>
+    renderDraft(heading + body, ['---', 'title: T', '---'], source, choices);
+  assert.ok(render(bare).endsWith(row));
+  assert.ok(render(bare + '\n' + tag).endsWith(row + '\n' + tag));
+  assert.ok(render(tag + '\n' + bare).endsWith(row + '\n' + bare));
+  for (const draft of [bare.replace('’', "'"), bare + '（原文第 3 行）', bare.slice(0, -2) + '”',
+    '~~~\n' + bare + '\n~~~', '<template>\n' + bare + '\n</template>', '## 5. 其他\n' + bare]) {
+    assert.ok(render(draft).endsWith(draft));
+  }
+  assert.ok(render(bare, [quote, quote]).endsWith(bare));
+  assert.ok(render(bare, [quote]).endsWith(bare));
+  assert.ok(render(bare, lines, new Map()).endsWith(bare));
+  for (const altered of [false, true]) {
+    const f = await setup({ options: { maxChunks: 1, contextBudget: false }, generate(call) {
+      if (call.phase === 'map') return textReply('Reading recorded.');
+      if (call.phase === 'reduce') return textReply(draftFrom(call, { citationLine: null }).replace('无直接引文。', bare));
+      assert.equal(call.phase, 'verify');
+      assert.ok(call.messages[1].content.includes(row));
+      assert.ok(call.messages[0].content.includes('\\u2019'));
+      const copied = altered ? quote.replace('’', "'") : quote;
+      return textReply(JSON.stringify({
+        sourceChecked: true, coverage: true, citationsReal: true, terminologyConsistent: true, languageConsistent: true,
+        issues: [], chunkChecks: [{ chunkId: '1', startLine: 1, endLine: 3, sourceExcerpt: quote, covered: true }],
+        citationChecks: [{ chunkId: '1', startLine: 2, endLine: 2, quote: copied, sourceQuote: copied,
+          location: '原文第 2 行', verified: true }]
+      }).replaceAll('’', '\\u2019'));
+    } });
+    const sha256 = require('node:crypto').createHash('sha256').update(lines.join('\n')).digest('hex');
+    f.ports.source = {
+      async acquire() { return { id: 'excerpt', sha256, lineCount: 3, status: 'complete' }; },
+      async readLines() { return { snapshotId: 'excerpt', sha256, complete: true,
+        lines: lines.map((text, index) => ({ number: index + 1, text })) }; },
+      async confirm() { return { snapshotIntact: true, inputStable: true }; }
+    };
+    const result = await f.read();
+    assert.deepEqual(phases(f), ['map', 'reduce', 'verify']);
+    assert.equal(result.qualityPassed, !altered, result.issues.join('\n'));
+    assert.equal(result.citationVerification, altered ? 'unverified' : 'verified');
+  }
+});
+
 test('short single-line inputs keep Map commentary out of the draft without bypassing citation checks', async () => {
   const quote = 'The café closes its doors at noon.';
   const commentary = 'The owners want a long lunch break.';
