@@ -315,6 +315,30 @@ test('v1 CLI requires a successful save receipt, direct model evidence and valid
   assert.throws(() => verifyCliRun({ ...args, run: { ...run, stderr: '' } }), /did not confirm saving/);
 });
 
+test('CLI failure diagnostics distinguish process, reading and delivery errors without publishing stderr', t => {
+  const file = path.join(tempDir(t), 'private-name.json');
+  const secret = 'private-child-detail';
+  const run = { status: 1, stdout: '', stderr: secret };
+  const fails = (overrides, expected) => {
+    assert.throws(() => verifyCliRun({ run: { ...run, ...overrides }, file }), error => {
+      assert.match(error.message, expected);
+      assert.ok(!error.message.includes(secret) && !error.message.includes(file));
+      return true;
+    });
+  };
+  fails({ error: { code: 'ETIMEDOUT', message: secret } }, /timed out/);
+  fails({ status: 2 }, /arguments/);
+  fails({ stderr: secret + '\r\n[deepread] classify auth_failed. ' + secret + '\r\n' }, /classify \(auth_failed\)/);
+  fails({ stderr: '[deepread] secretstage auth_failed. ' + secret }, /exited unsuccessfully/);
+  fails({ stderr: '[deepread] map secretcode. ' + secret }, /exited unsuccessfully/);
+  fails({ stderr: '[deepread] Access to the output was denied.\n' }, /access the output/);
+  const saved = { status: 0, stderr: '[deepread] Saved ' + JSON.stringify(file) + '.\n' };
+  fails({ ...saved, stdout: secret }, /stdout/);
+  fails(saved, /no matching result/);
+  fs.writeFileSync(file, secret);
+  fails(saved, /not valid JSON/);
+});
+
 test('the same version installed with different bytes cannot satisfy the candidate package proof', t => {
   const root = tempDir(t);
   const installed = path.join(root, 'node_modules', 'deep-read-summarize');

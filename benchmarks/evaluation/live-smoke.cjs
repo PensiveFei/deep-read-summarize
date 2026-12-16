@@ -8,7 +8,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { execSync, spawnSync } = require('node:child_process');
 const { name: PACKAGE } = require('../../package.json');
-const { MODEL_PHASES, isLineRange } = require('../../lib/core/contracts');
+const { ERROR_CODES, PHASES, MODEL_PHASES, isLineRange } = require('../../lib/core/contracts');
 const { createCitationCandidate, reviewCitationEvidence } = require('../../lib/core/evidence');
 const { checkNoteStructure } = require('../../lib/core/note');
 const { decodeSourceBytes, hashSourceBytes } = require('../../lib/source-proof');
@@ -275,12 +275,34 @@ function runDsh(candidate, { work, input, source, env, key, provider, model, par
   return verifyDshRun({ stdout: run.stdout, sessions: path.join(home, 'sessions'), work, source, provider, model, parentModel });
 }
 
+// Only emit known contract values. stderr can contain paths, source text or credentials.
+function cliFailure(run) {
+  if (run.error?.code === 'ETIMEDOUT') return 'The installed CLI timed out.';
+  if (run.error?.code === 'ENOBUFS') return 'The installed CLI exceeded the output limit.';
+  if (run.error) return 'Could not launch the installed CLI.';
+  if (run.signal || run.status === 130) return 'The installed CLI was interrupted.';
+  if (run.status === 2) return 'The installed CLI rejected its arguments.';
+  const last = (run.stderr || '').trimEnd().split(/\r?\n/).at(-1);
+  const failure = /^\[deepread\] (?:(\w+) )?(\w+)\./.exec(last);
+  if (failure && (!failure[1] || PHASES.includes(failure[1])) && ERROR_CODES.includes(failure[2])) {
+    return 'The installed CLI failed' + (failure[1] ? ' during ' + failure[1] : '') + ' (' + failure[2] + ').';
+  }
+  if (last === '[deepread] Access to the output was denied.') return 'The CLI could not access the output file.';
+  if (last === '[deepread] Could not write the output.') return 'The CLI could not write the output file.';
+  if (last.startsWith('[deepread] Output path already exists.')) return 'The CLI encountered an existing output file.';
+  return 'The installed CLI exited unsuccessfully.';
+}
+
 function verifyCliRun({ run, file, source, model, args }) {
-  check(run.status === 0 && run.stdout === '' && run.stderr.split(/\r?\n/).includes('[deepread] Saved ' + JSON.stringify(file) + '.') &&
-    fs.existsSync(file) && fs.lstatSync(file).isFile(), 'The installed CLI did not confirm saving the requested JSON result.');
+  if (run.status !== 0 || run.signal || run.error) throw new SmokeError(cliFailure(run));
+  check(run.stdout === '', 'The CLI wrote to stdout in file mode.');
+  check(run.stderr?.split(/\r?\n/).includes('[deepread] Saved ' + JSON.stringify(file) + '.'),
+    'The installed CLI did not confirm saving the requested JSON result.');
+  check(fs.existsSync(file) && fs.lstatSync(file).isFile(), 'The CLI save receipt has no matching result file.');
   const bytes = fs.readFileSync(file);
   const savedJson = decodeSourceBytes(bytes);
-  const result = JSON.parse(savedJson);
+  let result;
+  try { result = JSON.parse(savedJson); } catch { throw new SmokeError('The saved CLI result is not valid JSON.'); }
   const reading = verifyReading(result, source, 'deepseek');
   return { note: result.note, savedJson, proof: { ...reading,
     modelProvider: { id: 'deepseek', target: { mode: 'direct', origin: DEEPSEEK_ORIGIN }, requestedModel: model },
