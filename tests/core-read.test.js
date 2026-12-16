@@ -335,6 +335,33 @@ test('a formatted review quote must agree with the note, physical row and origin
   }
 });
 
+test('a reviewer may append a correct locator without copying the quotation marks', async t => {
+  for (const mode of ['exact', 'wrong line', 'wrong source', 'rejected', 'extra text', 'unclear prefix', 'line break']) {
+    await t.test(mode, async () => {
+      const f = await setup({ model: { contextWindow: 8192 }, async generate(call, _, next) {
+        const reply = await next();
+        if (call.phase !== 'verify') return reply;
+        const row = reply.output.value.citationChecks[0];
+        row.quote += (mode === 'line break' ? '\n' : '') + '（原文第 ' + (mode === 'wrong line' ? 2 : 1) + ' 行）';
+        if (mode === 'rejected') row.verified = false;
+        if (mode === 'wrong source') row.sourceQuote = '不同的原文';
+        if (mode === 'extra text') row.quote += '另有结论';
+        if (mode === 'unclear prefix') row.quote = '1: ' + row.quote;
+        Object.freeze(row);
+        return reply;
+      } });
+      const result = await f.read();
+      assert.equal(result.status, 'completed');
+      assert.equal(result.qualityPassed, mode === 'exact', result.issues.join('\n'));
+      if (mode === 'exact') {
+        assert.equal(result.citationVerification, 'verified');
+        assert.equal(result.evidence.citationEvidence[0].quote, replay.QUOTE);
+        assert.ok(result.note.includes('“' + replay.QUOTE + '”（原文第 1 行）'));
+      }
+    });
+  }
+});
+
 test('a rule before a complete Markdown fence never bypasses draft validation', async () => {
   const fence = '\x60'.repeat(3);
   for (const citationLine of [1, 2]) {
