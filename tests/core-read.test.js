@@ -680,6 +680,29 @@ test('a bare selection in hidden HTML never becomes a source quotation', async (
   }
 });
 
+test('a multiline hidden container cannot supply the only citation, even as literal text', async () => {
+  for (const open of ['<div\n  hidden>', '<div id="x"\r\n  style=\r\n"display:none">', '<div\n    HIDDEN="hidden">']) {
+    for (const content of ['{{摘录A}}', '> {{摘录A}}', '> “' + replay.QUOTE + '”（原文第 1 行）']) {
+      const block = [open, content, '</div>'].join('\n');
+      const f = await setup({ options: { contextBudget: false }, generate(call, _, next) {
+        return call.phase === 'reduce'
+          ? textReply(draftFrom(call, { citationLine: null }).replace('无直接引文。', block)) : next();
+      } });
+      const result = await f.read();
+      assert.equal(result.qualityPassed, false, block);
+      assert.ok(result.note.includes(content), block);
+      assert.ok(result.citations.every(c => c.status !== 'verified'), block);
+    }
+  }
+});
+
+test('hidden markup leaves separate visible evidence intact', () => {
+  const tag = '> {{摘录A}}', literal = '> “Original”（原文第 1 行）';
+  const body = '# T\n## 4. 引用\n<div\n id="x" hidden>\n' + tag + '\n</div>\n<div\n class="info">\n';
+  const out = renderDraft(body + tag + '\n</div>', [], ['Original'], new Map([[tag, literal]]));
+  assert.ok(out.endsWith(body + literal + '\n</div>'));
+});
+
 test('a code example in an HTML block or quote is neither a selection nor evidence', async () => {
   const tag = '> {{摘录A}}';
   for (const [open, close] of [['>~~~', '>~~~'], ['>\x60\x60\x60text', '>\x60\x60\x60'], ['<pre>', '</pre>'],
