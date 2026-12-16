@@ -188,6 +188,42 @@ function dshEvidence(t, result, { omit, diskNote = result.note, toolArgs, reques
     provider: 'dsh-managed', model: 'parent-model', parentModel: 'parent-model' };
 }
 
+test('Desktop checks the entire compressed journal including any frames after a valid delivery', async t => {
+  const zlib = require('node:zlib');
+  const { verifyDesktop } = require('../benchmarks/evaluation/desktop.cjs');
+  const { work, sessions } = dshEvidence(t, await coreResult());
+  fs.copyFileSync(SOURCE, path.join(work, 'input.md'));
+  const file = path.join(sessions, 'project', sessionId, 'session.v4.jsonl');
+  const raw = fs.readFileSync(file);
+  const packed = file + '.zstd';
+  const verify = () => verifyDesktop(work, packed);
+  fs.writeFileSync(packed, 'corrupt');
+  if (!zlib.zstdDecompressSync) {
+    assert.throws(verify, /zstd_unavailable/);
+    return;
+  }
+  assert.throws(verify, /invalid_zstd_journal/);
+  const first = raw.indexOf(10) + 1;
+  const split = raw.findIndex(byte => byte >= 128) + 1;
+  assert.ok(split > first);
+  const frames = [raw.subarray(0, first), raw.subarray(first, split), raw.subarray(split)]
+    .map(bytes => zlib.zstdCompressSync(bytes));
+  const complete = Buffer.concat(frames);
+  fs.writeFileSync(packed, complete);
+  const proof = verify();
+  assert.equal(proof.journalSha256, hashSourceBytes(raw));
+  assert.equal(proof.storedJournalSha256, hashSourceBytes(complete));
+  assert.equal(proof.guiAuthorization, 'pending');
+  const duplicate = zlib.zstdCompressSync(raw.subarray(first, raw.indexOf(10, first) + 1));
+  fs.appendFileSync(packed, duplicate);
+  assert.throws(verify, /missing_or_duplicate_deep_read/);
+  const tail = zlib.zstdCompressSync('{}\n');
+  for (let i = 1; i < tail.length; i++) {
+    fs.writeFileSync(packed, Buffer.concat([complete, tail.subarray(0, i)]));
+    assert.throws(verify, /invalid_zstd_journal/);
+  }
+});
+
 test('Desktop journal verifies delivery only, without inferring GUI consent or printing private content', async t => {
   const { verifyDesktop } = require('../benchmarks/evaluation/desktop.cjs');
   const result = await coreResult();
@@ -197,6 +233,9 @@ test('Desktop journal verifies delivery only, without inferring GUI consent or p
   fs.copyFileSync(SOURCE, input);
   const proof = verifyDesktop(work, file);
   assert.equal(proof.deliveryVerified, true);
+  assert.equal(proof.requestedProvider, 'deepseek-official');
+  assert.throws(() => verifyDesktop(work, file, 'deepseek-account'), /wrong_route/);
+  assert.throws(() => verifyDesktop(work, file, 'unknown'), /invalid_expected_provider/);
   assert.equal(proof.guiAuthorization, 'pending');
   assert.equal(proof.hostVersion, 'pending');
   assert.equal(proof.installedPackage, 'pending');
@@ -223,6 +262,16 @@ test('Desktop journal verifies delivery only, without inferring GUI consent or p
   assert.throws(() => verifyDesktop(work, file), /bad_call_id/);
   mutate(rows => { rows[2].data.message.content[0].text = rows[2].data.message.content[0].text.replace('dsh-managed', 'deepseek'); });
   assert.throws(() => verifyDesktop(work, file), /wrong_route/);
+  mutate(rows => {
+    const entry = rows[2].data.message.content[0];
+    const value = JSON.parse(entry.text);
+    value.modelProvider.requestedRoute.provider = 'deepseek-account';
+    entry.text = JSON.stringify(value);
+  });
+  assert.throws(() => verifyDesktop(work, file), /wrong_route/);
+  const account = verifyDesktop(work, file, 'deepseek-account');
+  assert.equal(account.requestedProvider, 'deepseek-account');
+  assert.equal(account.guiAuthorization, 'pending');
   mutate(() => {});
   fs.appendFileSync(input, 'extra');
   assert.throws(() => verifyDesktop(work, file), /wrong_fixture/);
@@ -329,6 +378,15 @@ test('CLI failure diagnostics distinguish process, reading and delivery errors w
   fails({ error: { code: 'ETIMEDOUT', message: secret } }, /timed out/);
   fails({ status: 2 }, /arguments/);
   fails({ stderr: secret + '\r\n[deepread] classify auth_failed. ' + secret + '\r\n' }, /classify \(auth_failed\)/);
+  const denied = '[deepread] classify policy_denied. ';
+  const balance = 'The DeepSeek account has insufficient balance.';
+  fails({ stderr: secret + '\n' + denied + balance + '\n' }, /classify \(policy_denied, provider request denied\)\.$/);
+  fails({ stderr: denied + 'A redirect from the fixed DeepSeek endpoint was refused.' }, /policy_denied, redirect refused/);
+  fails({ stderr: denied + 'The host has not authorized this source for DeepSeek.' }, /policy_denied, source not authorized/);
+  fails({ stderr: denied + 'The host did not authorize model access to the source.' }, /policy_denied, source not authorized/);
+  fails({ stderr: denied + 'The model declined the request.' }, /policy_denied, model declined/);
+  fails({ stderr: denied + balance + secret }, /classify \(policy_denied\)\.$/);
+  fails({ stderr: denied + secret + balance }, /classify \(policy_denied\)\.$/);
   fails({ stderr: '[deepread] secretstage auth_failed. ' + secret }, /exited unsuccessfully/);
   fails({ stderr: '[deepread] map secretcode. ' + secret }, /exited unsuccessfully/);
   fails({ stderr: '[deepread] Access to the output was denied.\n' }, /access the output/);
