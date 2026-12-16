@@ -425,6 +425,34 @@ test('preserve source numbering, ambiguous credits, examples, and incorrect line
   assert.ok(render('# T\n## 2. Structure\n' + quoted).endsWith(quoted));
 });
 
+test('a stray rule above a matching Markdown body cannot turn its sections into YAML', async () => {
+  const fm = ['---', 'title: "Local"', 'date: 2026-12-10', '---'];
+  const body = '# Local\n> Summary\n\n## 1. Overview\nA\n## 2. Structure\nB\n## 3. Terms\nC\n## 4. Quotes\nD\n---\n*笔记整理于 2026-12-10*';
+  const raw = '--- \n' + body;
+  assert.equal(renderDraft(raw, fm), fm.join('\n') + '\n\n' + body);
+  assert.equal(renderDraft(raw.replace(/\n/g, '\r\n'), fm).replace(/\r\n/g, '\n'), fm.join('\n') + '\n\n' + body);
+  for (const other of [raw.replace('# Local', '# Other'), raw.replace('> Summary', 'title: "Other"'),
+    raw.replace('2026-12-10', '2026-12-11'), raw.replace('## 2.', '---\n## 2.'),
+    raw.replace('## 1.', 'author: "Unknown"\n## 1.'), raw + '\nextra', raw.split('\n---\n')[0]]) {
+    assert.equal(renderDraft(other, fm), other);
+  }
+  for (const citationLine of [1, 2]) {
+    const f = await setup({ model: { contextWindow: 8192 }, generate(call, _, next) {
+      if (call.phase !== 'reduce') return next();
+      const draft = draftFrom(call, { citationLine });
+      const title = JSON.parse(draft.match(/^title: (.+)$/m)[1]);
+      return textReply('--- \n# ' + title + '\n> Summary\n\n' + draft.slice(draft.indexOf('## 1.')) +
+        '\n---\n*笔记整理于 2026-12-10*');
+    } });
+    const result = await f.read();
+    assert.equal(result.status, 'completed');
+    assert.equal(result.qualityPassed, citationLine === 1, result.issues.join('\n'));
+    assert.equal(result.citationVerification, citationLine === 1 ? 'verified' : 'mismatch');
+    assert.match(result.note, /^---\ntitle: /);
+    assert.match(result.note, /\n## 1\. 概述/);
+  }
+});
+
 test('a rule before a complete Markdown fence never bypasses draft validation', async () => {
   const fence = '\x60'.repeat(3);
   for (const citationLine of [1, 2]) {
