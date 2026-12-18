@@ -266,6 +266,7 @@ test('a broken revision consumes one attempt without another audit of the unchan
   assert.deepEqual(result.repairHistory[1], { attempt: 2 });
   assert.match(result.note, /第二次修订/);
   const repairs = calls.filter(c => c.options.label === '修正笔记');
+  assert.ok(repairs.every(call => call.prompt.includes('先用 read 回查笔记标注的原文和上下文')));
   assert.ok(repairs[1].prompt.includes(result.repairHistory[0].rejected));
   assert.equal(calls.filter(c => c.options.label === '质量校验').length, 2);
   assert.equal(result.__verificationCandidate.passed, true);

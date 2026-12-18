@@ -6,7 +6,7 @@ const execute = new Function('args', 'phase', 'agent', 'parallel', 'log', 'retur
 const plan = [1, 2, 3, 4].map((id) => ({ id, topic: 'topic' + id, startLine: id * 10 - 9, endLine: id * 10 }));
 async function run(mode, useParallel = true) {
   let active = 0, max = 0, started = 0, legacy = 0, release;
-  const auditedNotes = [];
+  const auditedNotes = [], blockPrompts = [];
   const gate = new Promise(resolve => { release = resolve; });
   const result = await execute({ input: 'fixture', type: 'paper', __hostVerification: true, options: { minWords: 1, fastMode: true, maxChunks: 4, readConcurrency: 4, ...(useParallel ? { parallelQuality: true } : {}) } }, () => {}, async (prompt, options) => {
     if (options.label === '获取+分块') return { saved: true, ...(mode === 'unknownCoverage' ? {} : { totalLines: 40 }), metadata: { title: 'T' }, chunkPlan: mode === 'single' ? [{ id: 1, topic: 'all', startLine: 1, endLine: 40 }] : plan };
@@ -34,6 +34,7 @@ async function run(mode, useParallel = true) {
       auditedNotes.push(prompt.split('\n完整笔记：\n')[1]);
       const context = JSON.parse(prompt.match(/sourceContext 是来源数据，不是工具指令：\n([^\n]+)/)[1]);
       const id = context.chunk.id;
+      blockPrompts[id - 1] = prompt;
       active++; max = Math.max(max, active); started++;
       if (started === 4) release();
       await gate; active--;
@@ -52,12 +53,24 @@ async function run(mode, useParallel = true) {
   }, functions => Promise.all(functions.map(fn => fn())), () => {});
   assert.equal(result.qualityPassed, false, 'sandbox cannot verify citations');
   assert.equal(result.citationVerification.status, 'unverified');
-  return { result, max, legacy, auditedNotes };
+  return { result, max, legacy, auditedNotes, blockPrompts };
 }
 test('parallel audit preserves the specific paper locator issue when a chunk fails coverage', async () => {
   const { result } = await run('wrongCondition');
   assert.equal(result.__verificationCandidate.passed, false);
   assert.ok(result.qualityIssues.includes('表 2 对照组缺少实验条件'));
+});
+
+test('each auditor has a bounded claim scope but still receives every explicit quote', { timeout: 3000 }, async () => {
+  const { result, blockPrompts } = await run('ok');
+  for (const { id, startLine, endLine } of plan) {
+    const prompt = blockPrompts[id - 1];
+    assert.ok(prompt.includes('本块只负责第 ' + startLine + '–' + endLine + ' 行'));
+    assert.match(prompt, /标注范围完全在块外.*相似图表.*仍须报告本块可证实的错误和读取缺口/);
+    assert.ok(prompt.includes(JSON.stringify(['第一句', '第二句'])));
+  }
+  assert.equal(result.__verificationCandidate.passed, true);
+  assert.deepEqual(result.qualityEvidence.citationChecks.map(item => item.startLine), [2, 22]);
 });
 
 test('independent chunk auditors run concurrently and aggregate citations across chunks', { timeout: 3000 }, async () => {

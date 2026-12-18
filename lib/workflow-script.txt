@@ -637,6 +637,7 @@ for (let round = 0; round <= maxRetries; round++) {
                 "逐条检查以下全部显式引用，只为在本块实际找到的原句返回 citationChecks；不在本块的引用不要返回记录，也不得推测其位置：", JSON.stringify(localCheck.quotes),
                 "每条 citationChecks 必须包含笔记原话 quote、亲自读到的原句 sourceQuote、本块 chunkId、真实 startLine/endLine、location 和 verified。未读取或无法确认时必须返回 false。",
                 quoteAudit, issueRules,
+                "本块只负责第 " + chunk.startLine + "–" + chunk.endLine + " 行。对跨块论断，只报告本块实际读到的矛盾和遗漏，并给出依据。若笔记标注范围完全在块外，不要仅因本块无法核实或另有相似图表就推测错引、扣减覆盖或列入 issues。仍须报告本块可证实的错误和读取缺口。",
                 "完整笔记：", verified
               ].join("\n");
               if (fitsBudget(blockPrompt, chunk.estimatedTokens)) blockResults[index] = await agent(blockPrompt, { schema: blockSchema, label: "分块原文核验", phase: "质量校验" });
@@ -702,6 +703,7 @@ for (let round = 0; round <= maxRetries; round++) {
     const fixPrompt = [
       "修正以下笔记以解决校验问题，只输出完整修正版 Markdown，不要前言、结尾说明或包裹整篇笔记的代码围栏：" + evidenceLocation + attribution,
       "只修订有问题的内容，保留其余事实、限定条件、结构和有效引文。复制给定 YAML，禁止添加质检结论。正文至少 " + minWords + " 字，保留全部 " + (fastMode ? 4 : 7) + " 节。必要时回读原文，不得仅修改自报状态。",
+      "若审核意见质疑跨块出处，先用 read 回查笔记标注的原文和上下文。不要仅凭另一块中相似的图表或措辞更换出处。确认无误的内容应保留，未能核实的内容要说明局限。",
       citationRules,
       previous && previous.rejected ? "上次修订未被接受，请针对原因重试：" + previous.rejected : "",
       issues.map(function (s) { return "- " + s; }).join("\n"),
