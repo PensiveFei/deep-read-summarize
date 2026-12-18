@@ -43,6 +43,45 @@ function verifyTogether(lines, document, checks, { repo = false, expected, reaso
   return core.quoteResults[0];
 }
 
+test('video proof accepts continuous speech across cue prefixes only within the declared range', () => {
+  const lines = ['[00:02:10] This model', '[00:02:14] uses 12 tokens.', '[00:02:16] End.'];
+  const quote = 'This model uses 12 tokens.';
+  function verify({ kind = 'video', start = 1, end = 2, value = quote, source = lines } = {}) {
+    const checked = note.checkNoteStructure(markdown(['> “' + value + '”（第 ' + start + '–' + end + ' 行）']), { fastMode: true });
+    const candidate = evidence.createCitationCandidate(checked, { citationChecks: [record(value, value, 1, 2)] },
+      { requireCitations: true, kind });
+    return hostProof.verifyCitations({ lines: source }, candidate).status;
+  }
+  assert.equal(verify(), 'verified');
+  assert.equal(verify({ value: lines.slice(0, 2).join(' ') }), 'verified');
+  assert.equal(verify({ kind: 'paper' }), 'mismatch');
+  assert.equal(verify({ end: 1 }), 'mismatch');
+  assert.equal(verify({ start: 2 }), 'mismatch');
+  assert.equal(verify({ value: quote.replace('12', '13') }), 'mismatch');
+  assert.equal(verify({ source: [lines[0], 'uses [00:02:14] 12 tokens.'] }), 'mismatch');
+  assert.equal(verify({ source: [lines[0], '[00:99:14] uses 12 tokens.'] }), 'mismatch');
+});
+
+test('offline scoring accepts cue prefixes only for a video in the trusted corpus', () => {
+  const quote = 'Both lines.';
+  const source = ['[00:00:03] Both', '[00:00:08] lines.'];
+  const result = { kind: 'video', note: markdown(['> “Both lines.”（第 1–2 行）']),
+    qualityEvidence: { citationChecks: [record(quote, quote, 1, 2)] } };
+  const score = type => scoreCase({ type, source, id: type + '-s01', quotes: [] }, result).citations;
+  assert.equal(score('video').verified, 1);
+  assert.equal(score('paper').mismatch, 1);
+});
+
+test('video chunk excerpts use the same cue rule across batches and cannot escape their assigned block', () => {
+  const lines = [...Array(255).fill('Intro.'), '[01:00:00] First', '[01:00:02] second.', '[01:00:05] Next.'];
+  const verify = (kind, excerpt) => hostProof.verifyChunkExcerpts({ lines }, [{ id: 1, startLine: 1, endLine: 257 }],
+    [{ chunkId: 1, startLine: 1, endLine: 257, covered: true, sourceExcerpt: excerpt }], kind).verified;
+  assert.equal(verify('video', 'First second.'), true);
+  assert.equal(verify('video', 'First [01:00:02] second.'), true);
+  assert.equal(verify('paper', 'First second.'), false);
+  assert.equal(verify('video', 'second. Next.'), false);
+});
+
 test('Core, runtime and offline scoring agree on an exact citation and a wrong text line', () => {
   const quote = '绝不以猜测代替证据';
   const lines = ['引言', '作者写道：' + quote + '。', '结语'];

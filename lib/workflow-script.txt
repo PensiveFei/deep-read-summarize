@@ -329,7 +329,15 @@ const textSource = kind === "repo" ? "repository-files" : metadata.textSource ||
 const sourceStatus = kind === "repo" || metadata.sourceStatus === "partial" || (kind === "video" && textSource === "desc") ? "partial" : "unknown";
 const sourceComplete = false; // compatibility field: true only after host proof
 const sourceNotice = sourceStatus === "partial" ? __note.sourceNotices(textSource).partial : "";
-const citationLocation = kind === "repo" ? "仓库相对路径和原始行号" : kind === "blog" ? "文章小节或段落" : "页码/章节/段落";
+const citationLocation = kind === "repo" ? "仓库相对路径和原始行号" : kind === "blog" ? "文章小节或段落" : kind === "video" ? "字幕行号及已有时间标记" : "页码/章节/段落";
+const citationRules = kind === "repo" ? "" : [
+  "第 4 节仅放逐字引文，一条一行，格式为 > “原文”（第 N–M 行）。N 和 M 必须是实际摘录首尾所在的物理行号，单行可写第 N 行。用原文语言，保留大小写、数字和标点。",
+  "优先选择单个分块内的简短连续引文。把译文、释义与核验说明放在其他章节，不把转述用引号包装为原句。不要输出审核字段或自报核验通过。",
+  kind === "video" ? "逐行字幕的行首时间码不是发言内容。引用只含原话，时间戳在行号括号外注明，按首尾字幕核对。" : ""
+].join("\n");
+const issueRules = "issues 只列需要纠正的具体错误、缺口或未能核实的主张；没有则返回空数组。不要把分工范围、其他块的引文、已完成的步骤、可选润色建议列为错误。不得忽略事实错误、错误行号或无法核验的证据。";
+const quoteAudit = "只为清单中的逐字引文提交证据，quote 逐字复制清单项，sourceQuote 仅摘录足以支持它的连续原文，首尾行均须覆盖；不得将译文、释义或署名作为独立引文。" +
+  (kind === "video" ? "跨行引文和摘录可省略每行开头的 [HH:MM:SS]，保留话语中的数字和标点，单独在 location 给出原有时间戳。" : "");
 const sourceDetails = kind === "repo" ? { source: input, revision: metadata.revision || "" }
   : kind === "blog" ? { source: metadata.url || input, author: metadata.author || "", publishedAt: metadata.publishedAt || "" }
   : null;
@@ -356,6 +364,7 @@ const chunkPrompts = chunkPlan.map(function (c) {
     "### 关键概念（术语+解释）",
     "### 关键引用（最多2句原文+位置）" + (requireCitations ? "，必须标注" + citationLocation + "位置" : ""),
     "引用保留原话并附本文件的真实行号；视频时间戳只能从已保存字幕/转写的时间标记读取，缺失时注明无法定位，不得推测。",
+    "提供一至两条本块内的短引文候选，精确注明首行和末行。核对表格时逐行对应列标题，未知值保持未知，不得从相邻行补值。",
     "### 批判观察（如有）"
   ].join("\n");
 });
@@ -447,6 +456,7 @@ const fm = template.frontmatter;
 function buildDraftPrompt(notes) { return [
   "将以下多块精读结果整合为完整的结构化精读笔记，只输出标准 Markdown（含 YAML frontmatter），不要前言、结尾说明或包裹整篇笔记的代码围栏；笔记内部需要的代码块可保留。",
   sourceStatus !== "partial" ? "来源完整性未确认；不得声称已取得原始来源全文。" : "本次来源不完整。必须在正文开头保留以下可见来源限制，不得称为完整精读或补写未取得的内容：\n" + sourceNotice,
+  citationRules,
   "模板："
 ].concat(template.lines, [
   "硬性要求：总篇幅≥" + minWords + "字；语言与原文一致；术语统一；引用必须真实；视频" + (includeTimestamps ? "标注时间戳" : "不标注时间戳") + "。",
@@ -515,7 +525,7 @@ if (typeof draft !== "string" || !draft.trim()) return timedResult({ ok: false, 
 phase("质量校验");
 const qualityStartedAt = Date.now();
 const extractedDraft = __note.extractNote(draft);
-let verified = extractedDraft.note;
+let verified = __note.stripReviewFlags(extractedDraft.note);
 const draftContext = [];
 if (extractedDraft.context) draftContext.push(Object.assign({ stage: "draft" }, extractedDraft.context));
 let passed = false;
@@ -530,6 +540,7 @@ const sourceContext = { sourceFile: tempFile, input: input, totalLines: snapshot
     return { chunkId: r.chunkId, topic: r.topic, startLine: r.startLine, endLine: r.endLine, readSucceeded: r.readSucceeded };
   }), failedChunkIds: failedChunkIds, coverageComplete: coverageComplete };
 const repairableSource = sourceStatus !== "partial" && coverageComplete && failedChunkIds.length === 0;
+const repairHistory = [];
 for (let round = 0; round <= maxRetries; round++) {
   const localCheck = __note.checkNoteStructure(verified, structureOptions);
   checkedQuotes = localCheck.quotes;
@@ -541,6 +552,7 @@ for (let round = 0; round <= maxRetries; round++) {
     "逐块检查是否覆盖关键内容；chunkChecks 必须逐一列出所有块的 chunkId、原计划 startLine/endLine、本块连续逐字原文 sourceExcerpt（简短，不加行号、引号或省略号）和 covered。失败块/缺口必须如实列入 issues。" + evidenceAudit,
     "逐条核对关键引用；citationChecks 包含笔记中的原话 quote、亲自读到的 sourceQuote、chunkId、真实 startLine/endLine、页码/章节/时间戳 location、verified。原文摘录应保留原句，不能把改写当作逐字引用。",
     "需要核对的显式引用：", JSON.stringify(localCheck.quotes),
+    quoteAudit, issueRules,
     "引用要求：" + (requireCitations ? "至少一条经过原文核验的真实引用" : "不强制新增引用，但已有引用必须真实"),
     "输出 sourceChecked、coverage、citationsReal、terminologyConsistent、languageConsistent 五个布尔项及 chunkChecks、citationChecks、issues；未读取原文或无法确认时必须为 false。",
     "格式与篇幅已由程序检查，模型不得覆盖程序结果：", JSON.stringify({ formatComplete: localCheck.formatComplete, lengthMet: localCheck.lengthMet, wordCount: localCheck.wordCount, issues: localCheck.issues }),
@@ -609,6 +621,7 @@ for (let round = 0; round <= maxRetries; round++) {
                 "独立检查完整笔记的术语、语言和跨块一致性。不要据此声称已经核验原文或引文。",
                 "来源类型：" + kind + "；各块主题：" + JSON.stringify(chunkPlan),
                 "输出 terminologyConsistent、languageConsistent 和 issues；无法确认时返回 false。",
+                issueRules,
                 "笔记：", verified
               ].join("\n");
               if (fitsBudget(globalPrompt)) globalResult = await agent(globalPrompt, { schema: globalSchema, label: "全局一致性核验", phase: "质量校验" });
@@ -623,6 +636,7 @@ for (let round = 0; round <= maxRetries; round++) {
                 "检查笔记是否覆盖本块关键内容，返回 sourceChecked、covered 和简短的 sourceExcerpt（本块连续逐字原文，不加行号、引号或省略号）；检查本块术语与语言是否一致。" + evidenceAudit,
                 "逐条检查以下全部显式引用，只为在本块实际找到的原句返回 citationChecks；不在本块的引用不要返回记录，也不得推测其位置：", JSON.stringify(localCheck.quotes),
                 "每条 citationChecks 必须包含笔记原话 quote、亲自读到的原句 sourceQuote、本块 chunkId、真实 startLine/endLine、location 和 verified。未读取或无法确认时必须返回 false。",
+                quoteAudit, issueRules,
                 "完整笔记：", verified
               ].join("\n");
               if (fitsBudget(blockPrompt, chunk.estimatedTokens)) blockResults[index] = await agent(blockPrompt, { schema: blockSchema, label: "分块原文核验", phase: "质量校验" });
@@ -679,9 +693,17 @@ for (let round = 0; round <= maxRetries; round++) {
   // A rewrite cannot recover missing source lines, failed reads, or a full
   // transcript. Preserve the candidate and report the gap after one audit.
   if (!repairableSource) break;
-  if (round < maxRetries) {
+  // Retry a malformed revision without re-auditing the exact same note.
+  // Each repair call consumes one attempt, including rejected replies.
+  if (repairHistory.length >= maxRetries) break;
+  let replaced = false;
+  while (repairHistory.length < maxRetries) {
+    const previous = repairHistory[repairHistory.length - 1];
     const fixPrompt = [
       "修正以下笔记以解决校验问题，只输出完整修正版 Markdown，不要前言、结尾说明或包裹整篇笔记的代码围栏：" + evidenceLocation + attribution,
+      "只修订有问题的内容，保留其余事实、限定条件、结构和有效引文。复制给定 YAML，禁止添加质检结论。正文至少 " + minWords + " 字，保留全部 " + (fastMode ? 4 : 7) + " 节。必要时回读原文，不得仅修改自报状态。",
+      citationRules,
+      previous && previous.rejected ? "上次修订未被接受，请针对原因重试：" + previous.rejected : "",
       issues.map(function (s) { return "- " + s; }).join("\n"),
       "原文路径和覆盖证据（必要时用 read 核对，不能臆造缺口）：", JSON.stringify(sourceContext),
       "必须保留的 frontmatter 模板：", fm.join("\n"),
@@ -692,22 +714,41 @@ for (let round = 0; round <= maxRetries; round++) {
       // Repair may ask for original source too; reserve its planned weight.
       const repairSourceTokens = budgetReport ? chunkPlan.reduce(function (sum, c) { return sum + c.estimatedTokens; }, 0) : 0;
       if (!fitsBudget(fixPrompt, repairSourceTokens)) { issues.push("修正超过上下文预算，已保留上一份有效笔记"); break; }
+      repairHistory.push({ attempt: repairHistory.length + 1 });
       repaired = await agent(fixPrompt, { label: "修正笔记", phase: "质量校验" });
     }
     catch (error) {
       if (fatalWorkflowError(error)) throw error;
+      repairHistory[repairHistory.length - 1].rejected = "修正调用失败";
       issues.push("修正调用失败，已保留上一份有效笔记"); break;
     }
+    const attempt = repairHistory[repairHistory.length - 1];
     if (typeof repaired !== "string" || !repaired.trim()) {
-      issues.push("修正结果为空或不是字符串，已保留上一份有效笔记"); break;
+      attempt.rejected = "修正结果为空或不是字符串";
+      continue;
     }
     const extractedRepair = __note.extractNote(repaired);
-    const repairedStructure = __note.checkNoteStructure(extractedRepair.note, structureOptions);
+    const revision = __note.stripReviewFlags(extractedRepair.note);
+    const repairedStructure = __note.checkNoteStructure(revision, structureOptions);
     if (!repairedStructure.formatComplete || (localCheck.lengthMet && !repairedStructure.lengthMet)) {
-      issues.push("修正结果格式不完整或篇幅退化，已保留上一份有效笔记"); break;
+      attempt.rejected = repairedStructure.issues.join("；") || "修正结果格式不完整或篇幅退化";
+      continue;
     }
-    verified = extractedRepair.note;
+    if (requireCitations && localCheck.quotes.length && !repairedStructure.quotes.length) {
+      attempt.rejected = "修正结果丢失全部引文";
+      continue;
+    }
+    verified = revision;
+    replaced = true;
     if (extractedRepair.context) draftContext.push(Object.assign({ stage: "repair" }, extractedRepair.context));
+    break;
+  }
+  if (!replaced) {
+    const last = repairHistory[repairHistory.length - 1];
+    if (last && last.rejected && !issues.some(function (s) { return s.includes("已保留上一份"); })) {
+      issues.push(last.rejected + "，已保留上一份有效笔记");
+    }
+    break;
   }
 }
 
@@ -716,7 +757,7 @@ for (let round = 0; round <= maxRetries; round++) {
 // citations as programmatically verified. The host entry receives a private
 // candidate and can replace this conservative result after reading the file.
 const candidate = Object.assign(__evidence.createCitationCandidate(
-  { quotes: checkedQuotes, lineLocators: checkedLineLocators }, qualityEvidence, { requireCitations, textSource }
+  { quotes: checkedQuotes, lineLocators: checkedLineLocators }, qualityEvidence, { requireCitations, textSource, kind }
 ), { note: verified, passed, issues: issues.slice(), checks: qualityChecks, failedChunkIds, fmProfile, sourceStatus });
 const proofRequired = requireCitations || checkedQuotes.length > 0;
 const publicIssues = issues.slice();
@@ -734,6 +775,7 @@ return timedResult({
   filePath: mdPath, chunksCount: chunkPlan.length, lengthMode: lengthMode, minWords: minWords, fastMode: fastMode,
   qualityPassed: publicPassed, qualityIssues: publicIssues,
   qualityChecks: publicChecks, qualityEvidence: qualityEvidence,
+  ...(repairHistory.length ? { repairHistory } : {}),
   citationVerification: { status: proofRequired ? "unverified" : "not_applicable", checked: 0 },
   failedChunks: failedChunks,
   coverageComplete: coverageComplete,

@@ -295,7 +295,7 @@ function readingTool(engine, defaults, registry, getLlm, runCore) {
             checks.coverage = false;
             issues.push(stable ? '获取报告的总行数与实际原文不一致，无法确认全部分块覆盖' : '无法稳定读取本次原文，无法确认分块覆盖与引用');
           }
-          const excerpts = sourceProof.verifyChunkExcerpts(stable ? before : null, prepared.chunkPlan, candidate.evidence.chunkChecks);
+          const excerpts = sourceProof.verifyChunkExcerpts(stable ? before : null, prepared.chunkPlan, candidate.evidence.chunkChecks, prepared.selectedType);
           if (!excerpts.verified) {
             checks.sourceChecked = false;
             checks.coverage = false;
