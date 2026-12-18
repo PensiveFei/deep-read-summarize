@@ -19,17 +19,17 @@ This third-party plugin runs in [DeepSeek Harness (DSH)](https://github.com/deep
 
 ## See the notes
 
-DeepRead 0.9.0 ran locally with Qwen3.5-4B (Q4_K_M) on two full papers and the English auto-captions for Andrej Karpathy’s talk. Times measured on the same CPU host on December 18, 2026 include model review and exclude retrieval and extraction.
+On December 18, 2026, DeepRead 0.9.0 used **DeepSeek V4.1 Flash** (`deepseek-flash`) in DSH to read two full papers and the English auto-captions for Andrej Karpathy’s talk.
 
-| Chinese note | Source | Reading time |
+| Chinese note | What to look for | Reading time |
 | --- | --- | ---: |
-| [Emotional Intelligence of Large Language Models](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/emotional-intelligence.md) | Paper | 1272.1 s |
-| [Chain-of-Thought Prompting](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/chain-of-thought.md) | Paper | 1829.4 s |
-| [Andrej Karpathy’s introduction to LLMs](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/intro-to-llms-video.md) | Video | 1505.4 s |
+| [Emotional Intelligence of Large Language Models](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/emotional-intelligence.md) | How EQ scores differ from similarity to human responses | 806.1 s |
+| [Chain-of-Thought Prompting](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/chain-of-thought.md) | What changes when the model uses a calculator | 1414.2 s |
+| [Andrej Karpathy’s introduction to LLMs](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/intro-to-llms-video.md) | Pretraining, tool use and security risks | 1141.0 s |
 
-All three drafts failed automated quality checks. The published excerpts include separate spot checks. See the [sources, quality checks and timing breakdown](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/README.md). Each time covers one completed run. Speeds vary by model and hardware.
+All three notes failed automated checks. Each opens with a spot check and known issues. Times include review and revision, exclude source preparation and reflect one run per item. [Sources, checks and timings](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/README.md).
 
-![Excerpt from the chain-of-thought note with a check against the paper’s tables](https://raw.githubusercontent.com/PensiveFei/deep-read-summarize/main/docs/showcase/showcase-paper-note-cot.png)
+![DeepSeek note excerpt and PaLM 540B accuracy on GSM8K with standard prompting, chain of thought and an external calculator](https://raw.githubusercontent.com/PensiveFei/deep-read-summarize/main/docs/showcase/showcase-paper-note-cot.png)
 
 ## What it does
 

@@ -19,17 +19,17 @@
 
 ## 看看笔记
 
-用 DeepRead 0.9.0 和本地 Qwen3.5-4B（Q4_K_M）精读两篇论文全文和一场讲座的英文自动字幕。以下是 2026 年 12 月 18 日在同一台 CPU 主机上测得的精读时间，含模型核验，不含材料获取和提取。
+2026 年 12 月 18 日，我们在 DSH 中用 DeepRead 0.9.0 和 **DeepSeek V4.1 Flash**（`deepseek-flash`）精读了两篇论文全文和一场讲座的英文自动字幕。
 
-| 中文笔记 | 来源 | 精读用时 |
+| 中文笔记 | 阅读看点 | 精读用时 |
 | --- | --- | ---: |
-| [大语言模型的情绪智力](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/emotional-intelligence.md) | 论文 | 1272.1 s |
-| [Chain-of-Thought Prompting](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/chain-of-thought.md) | 论文 | 1829.4 s |
-| [Andrej Karpathy 的 LLM 入门讲座](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/intro-to-llms-video.md) | 视频 | 1505.4 s |
+| [大语言模型的情绪智力](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/emotional-intelligence.md) | 高 EQ 是否意味着回答更像人类？ | 806.1 s |
+| [思维链提示与大语言模型推理](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/chain-of-thought.md) | 58.1% 的成绩里，计算器贡献了多少？ | 1414.2 s |
+| [Andrej Karpathy 的 LLM 入门讲座](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/intro-to-llms-video.md) | 从预训练到工具调用与安全风险 | 1141.0 s |
 
-三份原稿均未通过自动质检。公开版保留经抽查的模型生成节选，另列核对记录。[查看原文、质检结果和分项耗时](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/README.md)。每份材料只记一次完整运行，实际速度会因设备和模型而异。
+三篇均未通过自动质检，笔记开头列出原文核对结果与已知问题。用时包含质检和修订，不含材料获取与提取，仅代表各自这一次运行。[查看来源、质检和分项耗时](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/README.md)。
 
-![思维链论文笔记节选与表格数据核对](https://raw.githubusercontent.com/PensiveFei/deep-read-summarize/main/docs/showcase/showcase-paper-note-cot.png)
+![DeepSeek 笔记节选与原文核对，PaLM 540B 在 GSM8K 上三种提示条件的准确率](https://raw.githubusercontent.com/PensiveFei/deep-read-summarize/main/docs/showcase/showcase-paper-note-cot.png)
 
 ## 它能做什么
 
