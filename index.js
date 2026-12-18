@@ -295,7 +295,7 @@ function readingTool(engine, defaults, registry, getLlm, runCore) {
             checks.coverage = false;
             issues.push(stable ? '获取报告的总行数与实际原文不一致，无法确认全部分块覆盖' : '无法稳定读取本次原文，无法确认分块覆盖与引用');
           }
-          const excerpts = sourceProof.verifyChunkExcerpts(stable ? before : null, prepared.chunkPlan, candidate.evidence.chunkChecks);
+          const excerpts = sourceProof.verifyChunkExcerpts(stable ? before : null, prepared.chunkPlan, candidate.evidence.chunkChecks, prepared.selectedType);
           if (!excerpts.verified) {
             checks.sourceChecked = false;
             checks.coverage = false;
@@ -308,7 +308,7 @@ function readingTool(engine, defaults, registry, getLlm, runCore) {
           if (!citationsVerified) {
             checks.citationsReal = false;
             issues.push(citationVerification.reason === 'note_line_mismatch'
-              ? '引文未出现在标注的原文行范围内，请核对笔记位置及核验证据'
+              ? sourceProof.describeCitationMismatch(before, candidate, citationVerification.checked)
               : citationVerification.status === 'mismatch' ? '引文或原文摘录未出现在标注的原文行范围内' : '程序未能读取或完整核验原文引用，请人工复核');
           }
           const passed = candidate.passed === true && lineCountMatches && excerpts.verified && citationsVerified;

@@ -36,7 +36,7 @@ function scoreCase(item, result, review) {
   if (!result || typeof result.note !== 'string') return { id: item.id, status: 'missing_result' };
   const structure = checkNoteStructure(result.note, { minWords: 0, fastMode: true });
   const candidate = createCitationCandidate(structure, result.qualityEvidence || {}, {
-    requireCitations: true, textSource: item.type === 'repo' ? 'repository-files' : undefined
+    requireCitations: true, kind: item.type, textSource: item.type === 'repo' ? 'repository-files' : undefined
   });
   const { quoteResults } = reviewCitationEvidence(item.source, candidate);
   const verified = quoteResults.filter(quote => quote.status === 'verified').length;

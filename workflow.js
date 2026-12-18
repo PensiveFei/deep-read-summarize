@@ -91,6 +91,7 @@ function buildSelfContainedScript(parserRegistry = parsers.registry) {
     'const scanProse = ' + note.scanProse.toString() + ';\n' +
     'const __note = { sourceNotices, buildNoteTemplate: ' + note.buildNoteTemplate.toString() +
     ', extractNote: ' + note.extractNote.toString() +
+    ', stripReviewFlags: ' + note.stripReviewFlags.toString() +
     ', checkNoteStructure: ' + note.checkNoteStructure.toString() +
     ', decorateNote: ' + note.decorateNote.toString() + ' };\n' +
     'const __evidence = { createCitationCandidate: ' + evidence.createCitationCandidate.toString() +

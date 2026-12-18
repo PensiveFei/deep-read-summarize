@@ -71,6 +71,30 @@ test('host rejects invented quotes even when the agent claims all checks passed'
   assert.ok(result.qualityIssues.some(issue => issue.includes('未出现在标注的原文行范围')));
 });
 
+test('apostrophe differences are explained without certifying a non-literal quotation', async t => {
+  const { run } = fixture(t, {
+    source: 'Title\nA model’s performance.\nEnd', quote: "model's performance", excerpt: 'A model’s performance.'
+  });
+  const result = await run();
+  assert.equal(result.qualityPassed, false);
+  assert.equal(result.citationVerification.status, 'mismatch');
+  assert.match(result.note, /仅有直、弯单引号或撇号差异/);
+});
+
+test('a correct caption with a reviewer excerpt starting one cue too early still fails with an evidence warning', async t => {
+  const { run } = fixture(t, {
+    source: '[00:42:28] Before I\n[00:42:30] think this\n[00:42:33] is right.',
+    quote: 'this is right.', excerpt: 'I think this is right.', startLine: 2, endLine: 3,
+    citationMarkdown: '> “this is right.”（第 2–3 行）[00:42:30]–[00:42:33]'
+  });
+  const result = await run('fixture', 'video');
+  assert.equal(result.qualityPassed, false);
+  assert.equal(result.citationVerification.status, 'mismatch');
+  assert.equal(result.qualityChecks.citationsReal, false);
+  assert.match(result.note, /第 1 条引文在笔记所标第 2–3 行内找到，但核验摘录或证据行号不匹配/);
+  assert.doesNotMatch(result.note, /引文未出现在/);
+});
+
 test('host verifies the quote against the source file and preserves its attribution in the note', async t => {
   const citationMarkdown = '> 原文引句\n> ——作者，原文第 2 行';
   const result = await fixture(t, { citationMarkdown }).run();
