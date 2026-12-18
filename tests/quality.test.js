@@ -304,6 +304,24 @@ test('section credits and verification annotations bind line numbers without cre
   ]);
 });
 
+test('a nested title is part of the full citation, including punctuation after the title', () => {
+  const layout = [
+    '> “Only one item was marked “by chance” (Table 7).”（第 12–14 行）。',
+    '> 「A 「nested」 term.」（第 15 行）',
+    '“First”（第 16 行）和“Second”（第 17 行）'
+  ].join('\n');
+  const checked = quality.checkNoteStructure(note().replace('“原文引句”（第 2 行）', layout), { fastMode: true });
+  assert.deepEqual(checked.quotes, ['Only one item was marked “by chance” (Table 7).', 'A 「nested」 term.', 'First', 'Second']);
+  assert.deepEqual(checked.lineLocators.map(x => [x.startLine, x.endLine]), [[12, 14], [15, 15], [16, 16], [17, 17]]);
+});
+
+test('a dash and an explicit quotation followed by a comma and line number remain speech', () => {
+  const layout = '> “Opening”\n> — “Do not drop this”, L3\n> ——「Or this」，第 4 行';
+  const checked = quality.checkNoteStructure(note().replace('“原文引句”（第 2 行）', layout), { fastMode: true });
+  assert.deepEqual(checked.quotes, ['Opening', 'Do not drop this', 'Or this']);
+  assert.deepEqual(checked.lineLocators.map(l => l.quote), ['Do not drop this', 'Or this']);
+});
+
 test('O01 source evidence and deterministic checks must both pass', async () => {
   const valid = await run();
   assert.equal(valid.result.__verificationCandidate.passed, true);
