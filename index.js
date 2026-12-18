@@ -308,7 +308,7 @@ function readingTool(engine, defaults, registry, getLlm, runCore) {
           if (!citationsVerified) {
             checks.citationsReal = false;
             issues.push(citationVerification.reason === 'note_line_mismatch'
-              ? '引文未出现在标注的原文行范围内，请核对笔记位置及核验证据'
+              ? sourceProof.describeCitationMismatch(before, candidate, citationVerification.checked)
               : citationVerification.status === 'mismatch' ? '引文或原文摘录未出现在标注的原文行范围内' : '程序未能读取或完整核验原文引用，请人工复核');
           }
           const passed = candidate.passed === true && lineCountMatches && excerpts.verified && citationsVerified;
