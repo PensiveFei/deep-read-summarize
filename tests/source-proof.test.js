@@ -71,6 +71,16 @@ test('host rejects invented quotes even when the agent claims all checks passed'
   assert.ok(result.qualityIssues.some(issue => issue.includes('未出现在标注的原文行范围')));
 });
 
+test('apostrophe differences are explained without certifying a non-literal quotation', async t => {
+  const { run } = fixture(t, {
+    source: 'Title\nA model’s performance.\nEnd', quote: "model's performance", excerpt: 'A model’s performance.'
+  });
+  const result = await run();
+  assert.equal(result.qualityPassed, false);
+  assert.equal(result.citationVerification.status, 'mismatch');
+  assert.match(result.note, /仅有直、弯单引号或撇号差异/);
+});
+
 test('a correct caption with a reviewer excerpt starting one cue too early still fails with an evidence warning', async t => {
   const { run } = fixture(t, {
     source: '[00:42:28] Before I\n[00:42:30] think this\n[00:42:33] is right.',

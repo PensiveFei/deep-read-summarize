@@ -92,6 +92,18 @@ test('Core, runtime and offline scoring agree on an exact citation and a wrong t
     { expected: 'mismatch', reason: 'note_line_mismatch' });
 });
 
+test('section names after a physical line number do not hide an incorrect location', () => {
+  const quote = 'The result was unchanged.';
+  const lines = ['Introduction', quote, 'Discussion'];
+  const checks = [record(quote, quote, 2)];
+  for (const entry of ['> “' + quote + '”（第 2–2 行；Results, experiment 1）', '> ' + quote + ' (line 2; Abstract)']) {
+    const report = verifyTogether(lines, markdown([entry]), checks, { expected: 'verified' });
+    assert.deepEqual(report.citations, [{ quote, location: { startLine: 2, endLine: 2 }, status: 'verified' }]);
+  }
+  verifyTogether(lines, markdown(['> “' + quote + '”（第 3 行；Results）']), checks,
+    { expected: 'mismatch', reason: 'note_line_mismatch' });
+});
+
 test('each occurrence of a repeated quote needs matching evidence at its own line', () => {
   const quote = '同一句话';
   const lines = ['甲：“同一句话”。', '过渡', '乙：“同一句话”。'];
