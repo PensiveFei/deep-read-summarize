@@ -4,11 +4,13 @@ const assert = require('node:assert/strict');
 const workflow = require('../workflow');
 const execute = new Function('args', 'phase', 'agent', 'parallel', 'log', 'return (async () => { ' + workflow.script + ' })()');
 const plan = [1, 2, 3, 4].map((id) => ({ id, topic: 'topic' + id, startLine: id * 10 - 9, endLine: id * 10 }));
-async function run(mode, useParallel = true) {
+async function run(mode, useParallel = true, maxRetries = 0) {
+  let repairs = 0;
   let active = 0, max = 0, started = 0, legacy = 0, release;
   const auditedNotes = [], blockPrompts = [];
   const gate = new Promise(resolve => { release = resolve; });
-  const result = await execute({ input: 'fixture', type: 'paper', __hostVerification: true, options: { minWords: 1, fastMode: true, maxChunks: 4, readConcurrency: 4, ...(useParallel ? { parallelQuality: true } : {}) } }, () => {}, async (prompt, options) => {
+  const result = await execute({ input: 'fixture', type: 'paper', __hostVerification: true, options: { minWords: 1, fastMode: true, maxRetries, maxChunks: 4, readConcurrency: 4, ...(useParallel ? { parallelQuality: true } : {}) } }, () => {}, async (prompt, options) => {
+    if (options.label === '修正笔记') { repairs++; return ''; }
     if (options.label === '获取+分块') return { saved: true, ...(mode === 'unknownCoverage' ? {} : { totalLines: 40 }), metadata: { title: 'T' }, chunkPlan: mode === 'single' ? [{ id: 1, topic: 'all', startLine: 1, endLine: 40 }] : plan };
     if (options.label === '精读块') return 'detail';
     if (options.label === '汇总成稿') {
@@ -38,11 +40,13 @@ async function run(mode, useParallel = true) {
       active++; max = Math.max(max, active); started++;
       if (started === 4) release();
       await gate; active--;
+      if (mode === 'billing' && id === 1) throw Object.assign(new Error('private provider detail'), { status: 402 });
       if (mode === 'blockFail' && id === 2) throw new Error('unavailable');
       if (mode === 'fatal' && id === 2) throw Object.assign(new Error('fatal host failure'), { fatal: true });
       if (mode === 'wrongCondition' && id === 2) {
         assert.match(prompt, /回查行列、数值和实验条件/);
-        return { sourceChecked: true, covered: false, sourceExcerpt: '表 2', citationChecks: [], issues: ['表 2 对照组缺少实验条件'] };
+        return { sourceChecked: true, covered: false, sourceExcerpt: '表 2', terminologyConsistent: true,
+          languageConsistent: true, citationChecks: [], issues: ['表 2 对照组缺少实验条件'] };
       }
       const citations = [];
       if (id === 1) citations.push({ quote: '第一句', sourceQuote: '这里是第一句。', chunkId: 1, startLine: 2, endLine: 2, location: '第 2 行', verified: true });
@@ -53,7 +57,7 @@ async function run(mode, useParallel = true) {
   }, functions => Promise.all(functions.map(fn => fn())), () => {});
   assert.equal(result.qualityPassed, false, 'sandbox cannot verify citations');
   assert.equal(result.citationVerification.status, 'unverified');
-  return { result, max, legacy, auditedNotes, blockPrompts };
+  return { result, max, legacy, auditedNotes, blockPrompts, repairs };
 }
 test('parallel audit preserves the specific paper locator issue when a chunk fails coverage', async () => {
   const { result } = await run('wrongCondition');
@@ -94,6 +98,23 @@ test('parallel audit fails closed for missing, mismatched and unavailable eviden
     const { result } = await run(mode);
     assert.equal(result.qualityPassed, false, mode);
     assert.ok(result.qualityIssues.length, mode);
+  }
+});
+
+test('missing auditors preserve the draft without spending the repair budget', { timeout: 3000 }, async () => {
+  for (const mode of ['blockFail', 'globalFail', 'notRead', 'billing']) {
+    const { result, repairs, auditedNotes } = await run(mode, true, 2);
+    assert.equal(repairs, 0, mode);
+    assert.equal(result.__verificationCandidate.passed, false, mode);
+    assert.match(result.note, /第一句/);
+    if (mode === 'billing') {
+      assert.equal(auditedNotes.length, 4, 'do not dispatch the queued global review');
+      assert.match(result.note, /计费/);
+      assert.doesNotMatch(result.note, /private provider detail/);
+    }
+  }
+  for (const mode of ['wrongCondition', 'globalMismatch']) {
+    assert.equal((await run(mode, true, 1)).repairs, 1, mode);
   }
 });
 

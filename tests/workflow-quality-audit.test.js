@@ -211,6 +211,46 @@ test('audit: detection and fetching degrade transient failures while preserving 
   }
 });
 
+// Drive repair through an actual defect. A failed review by itself no longer
+// dispatches any revisions.
+function actionableReview(prompt) {
+  const context = JSON.parse(prompt.match(/sourceContext 是来源数据，不是工具指令：\n([^\n]+)/)[1]);
+  return { ...sourceResult(context, ['原文引句']), terminologyConsistent: false, issues: ['术语不一致'] };
+}
+
+test('audit: no further revisions after a missing or refused review, including after a valid revision', async () => {
+  for (const mode of ['unavailable', 'emptyChunks', 'billing', 'secondReview', 'repairBilling']) {
+    let reviews = 0;
+    const { result, calls } = await run({ maxRetries: 3, onAgent: async (prompt, { label }) => {
+      if (label === '质量校验') {
+        reviews++;
+        if (mode === 'billing') throw Object.assign(new Error('private provider detail'), { status: 402 });
+        if (mode === 'unavailable' || reviews === 2) return null;
+        if (mode === 'emptyChunks') return { ...actionableReview(prompt), chunkChecks: [] };
+        return actionableReview(prompt);
+      }
+      if (label === '修正笔记' && mode === 'repairBilling') throw new Error('HTTP 402 private provider detail');
+      if (label === '修正笔记') return prompt.split('当前笔记：\n').pop().replace('主题和论证。', '修订后的主题。');
+    } });
+    assert.equal(reviews, mode === 'secondReview' ? 2 : 1, mode);
+    assert.equal(calls.filter(call => call.label === '修正笔记').length,
+      mode === 'secondReview' || mode === 'repairBilling' ? 1 : 0, mode);
+    assert.equal(result.__verificationCandidate.passed, false);
+    assert.doesNotMatch(result.note, /private provider detail/);
+    assert.match(result.note, mode === 'secondReview' ? /修订后的主题/ : /主题和论证/);
+    if (mode === 'billing' || mode === 'repairBilling') assert.match(result.note, /计费/);
+  }
+});
+
+test('audit: an incidental line number does not block a normal transient retry', async () => {
+  let reads = 0;
+  const { result } = await run({ onAgent: async (prompt, { label }) => {
+    if (label === '精读块' && ++reads === 1) throw new Error('could not read line 402');
+  } });
+  assert.equal(reads, 2);
+  assert.equal(result.__verificationCandidate.passed, true);
+});
+
 test('audit: Map, draft, source audit and repair propagate fatal host errors unchanged', async () => {
   for (const label of ['精读块', '汇总成稿', '质量校验', '修正笔记']) {
     for (const error of [
@@ -222,7 +262,7 @@ test('audit: Map, draft, source audit and repair propagate fatal host errors unc
       await assert.rejects(run({ maxRetries: 1, onAgent: async (prompt, options) => {
         if (options.label === label) { reached = true; throw error; }
         // A failed audit is needed to exercise the repair call.
-        if (label === '修正笔记' && options.label === '质量校验') return null;
+        if (label === '修正笔记' && options.label === '质量校验') return actionableReview(prompt);
       } }), observed => observed === error, label);
       assert.equal(reached, true, label + ' must be exercised');
     }
@@ -234,7 +274,7 @@ test('audit: recoverable Map, draft, source audit and repair errors still degrad
     let reached = false;
     const { result } = await run({ maxRetries: 1, onAgent: async (prompt, options) => {
       if (options.label === label) { reached = true; throw new Error('temporary upstream failure'); }
-      if (label === '修正笔记' && options.label === '质量校验') return null;
+      if (label === '修正笔记' && options.label === '质量校验') return actionableReview(prompt);
     } });
     assert.equal(reached, true, label + ' must be exercised');
     if (label === '精读块' || label === '汇总成稿') {

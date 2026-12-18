@@ -336,6 +336,36 @@ test('O01 source evidence and deterministic checks must both pass', async () => 
   assert.equal((await run({ barePass: true })).result.qualityPassed, false);
 });
 
+test('an unavailable reviewer never triggers a rewrite or another review', async () => {
+  for (const failure of [{ throwCheck: true }, { barePass: true }]) {
+    const { result, calls } = await run({ ...failure, maxRetries: 2, successfulRepair: true });
+    assert.equal(result.__verificationCandidate.passed, false);
+    assert.equal(calls.filter(c => c.options.label === '质量校验').length, 1);
+    assert.equal(calls.filter(c => c.options.label === '修正笔记').length, 0);
+    assert.equal(result.repairHistory, undefined);
+    assert.match(result.note, /原文引句/);
+  }
+});
+
+test('billing rejection stops Map retries and queued work without exposing provider details', async () => {
+  const failures = [{ status: 402 }, { statusCode: '402' }, { response: { status: 402 } },
+    { code: 'insufficient_balance' }, { error: { code: 'insufficient_balance' } },
+    { message: 'HTTP 402 Payment Required' }, { message: 'Insufficient Balance' }];
+  for (const failure of failures) {
+    const calls = [];
+    const agent = async (prompt, { label }) => {
+      calls.push(label);
+      if (label === '获取+分块') return { saved: true, totalLines: 4, metadata: { title: 'T' },
+        chunkPlan: [{ id: 1, startLine: 1, endLine: 2 }, { id: 2, startLine: 3, endLine: 4 }] };
+      throw Object.assign(new Error('private provider detail'), failure);
+    };
+    const task = execute({ input: 'fixture', type: 'paper', options: { readConcurrency: 1, readRetries: 3 } },
+      () => {}, agent, functions => Promise.all(functions.map(fn => fn())), () => {});
+    await assert.rejects(task, error => /计费/.test(error.message) && !error.message.includes('private provider detail'));
+    assert.deepEqual(calls, ['获取+分块', '精读块']);
+  }
+});
+
 test('O01 checker failure and failed Map chunks preserve note and expose evidence gaps', async () => {
   const failedCheck = await run({ throwCheck: true });
   assert.equal(failedCheck.result.ok, true);

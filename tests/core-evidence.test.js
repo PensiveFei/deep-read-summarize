@@ -104,6 +104,29 @@ test('section names after a physical line number do not hide an incorrect locati
     { expected: 'mismatch', reason: 'note_line_mismatch' });
 });
 
+test('paper and video citations reject changes even when the reviewer endorses the new wording', () => {
+  for (const kind of ['paper', 'video']) {
+    const quote = 'Score: 56.5 percent.';
+    const lines = kind === 'paper' ? ['Intro', 'Score: 56.5', 'percent.'] :
+      ['Intro', '[00:01:10] Score: 56.5', '[00:01:12] percent.'];
+    function verify(text = quote, range = '2–3', checks = [record(text, text, 2, 3)], source = lines) {
+      const doc = markdown(['> “' + text + '”（第 ' + range + ' 行；Results）']);
+      const shape = note.checkNoteStructure(doc, { minWords: 1, fastMode: true });
+      const candidate = evidence.createCitationCandidate(shape, { citationChecks: checks }, { requireCitations: true, kind });
+      return hostProof.verifyCitations({ lines: source }, candidate).status;
+    }
+    assert.equal(verify(), 'verified');
+    assert.equal(verify('Score: 58.1 percent.'), 'mismatch');
+    assert.equal(verify('Not ' + quote), 'mismatch');
+    assert.equal(verify(quote, '2'), 'mismatch');
+    assert.equal(verify(quote, '2–3', []), 'unverified');
+    assert.equal(verify(quote, '2–3', [record(quote, quote, 2)]), 'mismatch');
+    assert.equal(verify(quote, '2–3', [record(quote, 'Invented ' + quote, 2, 3)]), 'mismatch');
+    assert.equal(verify(quote, '2–3', [{ ...record(quote, quote, 2, 3), verified: false }]), 'unverified');
+    assert.equal(verify(quote, '2–3', undefined, [lines[0], lines[1], 'points.']), 'mismatch');
+  }
+});
+
 test('each occurrence of a repeated quote needs matching evidence at its own line', () => {
   const quote = '同一句话';
   const lines = ['甲：“同一句话”。', '过渡', '乙：“同一句话”。'];

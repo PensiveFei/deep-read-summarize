@@ -6,6 +6,17 @@ function fatalWorkflowError(error) {
   return !!error && (error.fatal === true || error.name === "AbortError" || error.code === "ABORT_ERR" || error.code === "UNSUPPORTED_SCHEMA" ||
     /\[FATAL\]|\bUNSUPPORTED_SCHEMA\b/.test(String(error.message || error)));
 }
+// Only act on explicit billing errors surfaced by the host. A page or line
+// numbered 402 is not a payment error. Do not echo provider response bodies.
+function billingRejected(error) {
+  if (!error) return false;
+  const status = [error.status, error.statusCode, error.code, error.response && error.response.status,
+    error.error && error.error.code];
+  return status.some(function (value) {
+    return value === 402 || value === "402" || (typeof value === "string" && /^insufficient_balance$/i.test(value));
+  }) || /\bHTTP(?:\/[\d.]+)?\s+402\b|\b402\s+Payment Required\b|\binsufficient balance\b|余额不足/i.test(String(error.message || error));
+}
+const billingNotice = "模型服务拒绝计费请求，已停止发起后续调用";
 const workflowStartedAt = Date.now();
 const timings = { detect: 0, fetch: 0, read: 0, draft: 0, quality: 0, total: 0 };
 let readTimings = [];
@@ -403,6 +414,7 @@ for (let worker = 0; worker < Math.min(readConcurrency, readEnd - nextRead); wor
           readTimings[index].attempts++;
           try { reads[index] = await agent(chunkPrompts[index], { label: "精读块", phase: "并行精读" }); }
           catch (error) {
+            if (billingRejected(error)) throw new Error("[FATAL] " + billingNotice);
             if (fatalWorkflowError(error)) throw error;
             reads[index] = "";
           }
@@ -540,6 +552,10 @@ const sourceContext = { sourceFile: tempFile, input: input, totalLines: snapshot
     return { chunkId: r.chunkId, topic: r.topic, startLine: r.startLine, endLine: r.endLine, readSucceeded: r.readSucceeded };
   }), failedChunkIds: failedChunkIds, coverageComplete: coverageComplete };
 const repairableSource = sourceStatus !== "partial" && coverageComplete && failedChunkIds.length === 0;
+function reviewReturned(result) {
+  return !!result && Array.isArray(result.issues) &&
+    typeof result.terminologyConsistent === "boolean" && typeof result.languageConsistent === "boolean";
+}
 const repairHistory = [];
 for (let round = 0; round <= maxRetries; round++) {
   const localCheck = __note.checkNoteStructure(verified, structureOptions);
@@ -575,6 +591,8 @@ for (let round = 0; round <= maxRetries; round++) {
     }, required: ["sourceChecked", "coverage", "citationsReal", "terminologyConsistent", "languageConsistent", "chunkChecks", "citationChecks", "issues"], additionalProperties: false
   };
   let check = null;
+  let auditUnavailable = false;
+  let billingStopped = false;
   if ((!budgetReport && (!parallelQuality || chunkPlan.length < 2 || !repairableSource)) || (budgetReport && chunkPlan.length < 2)) {
     // A single source or an already-unrepairable gap does not benefit from
     // fanning out; keep the original audit and its failure semantics.
@@ -585,8 +603,12 @@ for (let round = 0; round <= maxRetries; round++) {
     }
     catch (error) {
       if (fatalWorkflowError(error)) throw error;
+      billingStopped = billingRejected(error);
       log("原文核验调用失败，保留当前有效笔记并报告质量未通过");
     }
+    auditUnavailable = !reviewReturned(check) || check.sourceChecked !== true ||
+      !Array.isArray(check.chunkChecks) || check.chunkChecks.length !== chunkPlan.length ||
+      !Array.isArray(check.citationChecks);
   } else {
     // Every source range is independently inspected against the complete note.
     // Every checker sees *all* verbatim quotes, so no inferred locator can
@@ -645,6 +667,7 @@ for (let round = 0; round <= maxRetries; round++) {
             }
           } catch (error) {
             if (fatalWorkflowError(error)) { stopAudit = true; throw error; }
+            if (billingRejected(error)) { billingStopped = true; stopAudit = true; }
             log("独立核验调用失败，保留当前有效笔记并报告质量未通过");
           }
         }
@@ -656,6 +679,9 @@ for (let round = 0; round <= maxRetries; round++) {
     const citationChecks = [];
     for (let index = 0; index < chunkPlan.length; index++) {
       const chunk = chunkPlan[index], result = blockResults[index];
+      // A real coverage complaint can be repaired. A missing review cannot.
+      if (!reviewReturned(result) || result.sourceChecked !== true || !Array.isArray(result.citationChecks) ||
+          typeof result.sourceExcerpt !== "string" || !result.sourceExcerpt.trim()) auditUnavailable = true;
       if (result && Array.isArray(result.issues)) {
         auditIssues.push(...result.issues.filter(function (issue) { return typeof issue === "string" && issue.trim(); }));
       }
@@ -669,8 +695,10 @@ for (let round = 0; round <= maxRetries; round++) {
         else citationChecks.push(citation);
       }
     }
-    if (!globalResult || !Array.isArray(globalResult.issues)) auditIssues.push("全局一致性核验缺失或失败");
-    else auditIssues.push(...globalResult.issues.filter(function (issue) { return typeof issue === "string" && issue.trim(); }));
+    if (!reviewReturned(globalResult)) {
+      auditUnavailable = true;
+      auditIssues.push("全局一致性核验缺失或失败");
+    } else auditIssues.push(...globalResult.issues.filter(function (issue) { return typeof issue === "string" && issue.trim(); }));
     check = {
       sourceChecked: chunkChecks.length === chunkPlan.length,
       coverage: chunkChecks.length === chunkPlan.length,
@@ -685,7 +713,9 @@ for (let round = 0; round <= maxRetries; round++) {
     requireCitations: requireCitations, note: verified, visibleNote: localCheck.visibleText, quotes: localCheck.quotes
   });
   issues = Array.from(new Set(localCheck.issues.concat(sourceCheck.issues, budgetWarnings)));
-  passed = localCheck.formatComplete && localCheck.lengthMet && sourceCheck.passed;
+  if (auditUnavailable && maxRetries > repairHistory.length) issues.unshift("未取得完整审核结果，已保留当前笔记，跳过自动修订");
+  if (billingStopped) issues.unshift(billingNotice);
+  passed = !auditUnavailable && localCheck.formatComplete && localCheck.lengthMet && sourceCheck.passed;
   qualityChecks = Object.assign({}, sourceCheck.checks, { formatComplete: localCheck.formatComplete, lengthMet: localCheck.lengthMet, wordCount: localCheck.wordCount });
   qualityEvidence = { sourceFile: tempFile, totalLines: declaredLines, failedChunkIds: failedChunkIds,
     chunkChecks: sourceCheck.chunkChecks, citationChecks: sourceCheck.citationChecks };
@@ -693,7 +723,7 @@ for (let round = 0; round <= maxRetries; round++) {
   if (passed) break;
   // A rewrite cannot recover missing source lines, failed reads, or a full
   // transcript. Preserve the candidate and report the gap after one audit.
-  if (!repairableSource) break;
+  if (!repairableSource || auditUnavailable) break;
   // Retry a malformed revision without re-auditing the exact same note.
   // Each repair call consumes one attempt, including rejected replies.
   if (repairHistory.length >= maxRetries) break;
@@ -721,8 +751,9 @@ for (let round = 0; round <= maxRetries; round++) {
     }
     catch (error) {
       if (fatalWorkflowError(error)) throw error;
-      repairHistory[repairHistory.length - 1].rejected = "修正调用失败";
-      issues.push("修正调用失败，已保留上一份有效笔记"); break;
+      const reason = billingRejected(error) ? billingNotice : "修正调用失败";
+      repairHistory[repairHistory.length - 1].rejected = reason;
+      issues.unshift(reason + "，已保留上一份有效笔记"); break;
     }
     const attempt = repairHistory[repairHistory.length - 1];
     if (typeof repaired !== "string" || !repaired.trim()) {
