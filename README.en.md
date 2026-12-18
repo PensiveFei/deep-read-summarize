@@ -19,13 +19,17 @@ This third-party plugin runs in [DeepSeek Harness (DSH)](https://github.com/deep
 
 ## See the notes
 
-- 📄 [Paper: Emotional Intelligence of Large Language Models](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/emotional-intelligence.md)
-- 📄 [Paper: Chain-of-Thought Prompting](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/chain-of-thought.md)
-- 🎬 [Video: Andrej Karpathy's introduction to LLMs](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/intro-to-llms-video.md)
+DeepRead 0.9.0 ran locally with Qwen3.5-4B (Q4_K_M) on two full papers and the English auto-captions for Andrej Karpathy’s talk. Times measured on the same CPU host on December 18, 2026 include model review and exclude retrieval and extraction.
 
-These are historical notes supplied by the maintainer, in Chinese. The paper notes have records of early project runs; how the video note was generated has not been confirmed. Their model, project version, and runtime were not recorded, so they are not performance claims for the current release. Some quotations and timestamps have been spot-checked, and edits to the public copies are documented in the [examples guide](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/README.md).
+| Chinese note | Source | Reading time |
+| --- | --- | ---: |
+| [Emotional Intelligence of Large Language Models](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/emotional-intelligence.md) | Paper | 1272.1 s |
+| [Chain-of-Thought Prompting](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/chain-of-thought.md) | Paper | 1829.4 s |
+| [Andrej Karpathy’s introduction to LLMs](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/intro-to-llms-video.md) | Video | 1505.4 s |
 
-![A structured reading note for a paper](https://raw.githubusercontent.com/PensiveFei/deep-read-summarize/main/docs/showcase/showcase-paper-note-cot.png)
+All three drafts failed automated quality checks. The published excerpts include separate spot checks. See the [sources, quality checks and timing breakdown](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/README.md). Each time covers one completed run. Speeds vary by model and hardware.
+
+![Excerpt from the chain-of-thought note with a check against the paper’s tables](https://raw.githubusercontent.com/PensiveFei/deep-read-summarize/main/docs/showcase/showcase-paper-note-cot.png)
 
 ## What it does
 

@@ -19,13 +19,17 @@
 
 ## 看看笔记
 
-- 📄 [论文：大语言模型的情绪智力](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/emotional-intelligence.md)
-- 📄 [论文：Chain-of-Thought Prompting](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/chain-of-thought.md)
-- 🎬 [视频：Andrej Karpathy 的 LLM 入门讲座](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/intro-to-llms-video.md)
+用 DeepRead 0.9.0 和本地 Qwen3.5-4B（Q4_K_M）精读两篇论文全文和一场讲座的英文自动字幕。以下是 2026 年 12 月 18 日在同一台 CPU 主机上测得的精读时间，含模型核验，不含材料获取和提取。
 
-这些是维护者提供的历史笔记：两篇论文有早期项目运行记录，视频笔记的生成方式尚未确认。模型、项目版本和运行耗时未记录，它们不是当前版本的性能承诺。部分引文和时间戳已抽查、并标注了公开副本的修改；详见[示例说明](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/README.md)。
+| 中文笔记 | 来源 | 精读用时 |
+| --- | --- | ---: |
+| [大语言模型的情绪智力](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/emotional-intelligence.md) | 论文 | 1272.1 s |
+| [Chain-of-Thought Prompting](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/chain-of-thought.md) | 论文 | 1829.4 s |
+| [Andrej Karpathy 的 LLM 入门讲座](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/intro-to-llms-video.md) | 视频 | 1505.4 s |
 
-![一篇论文的结构化阅读笔记](https://raw.githubusercontent.com/PensiveFei/deep-read-summarize/main/docs/showcase/showcase-paper-note-cot.png)
+三份原稿均未通过自动质检。公开版保留经抽查的模型生成节选，另列核对记录。[查看原文、质检结果和分项耗时](https://github.com/PensiveFei/deep-read-summarize/blob/main/examples/README.md)。每份材料只记一次完整运行，实际速度会因设备和模型而异。
+
+![思维链论文笔记节选与表格数据核对](https://raw.githubusercontent.com/PensiveFei/deep-read-summarize/main/docs/showcase/showcase-paper-note-cot.png)
 
 ## 它能做什么
 
