@@ -123,6 +123,7 @@
         sy + 3 * t * t * u * L + 3 * t * u * u * Ry + u * u * u * e,
       ];
     }
+    restPoint = (side, v, u) => pt(side, 0.985, v, u, -27);
     function line(path, side, h, v, dy, start, end, n = 32, move = true) {
       for (let i = 0; i <= n; i++) {
         let xy = pt(side, h, v, start + ((end - start) * i) / n, dy);
@@ -310,36 +311,6 @@
     ])
       star(c, x, y, r, '#56bcff91');
   }
-  function diagram() {
-    const g = $('net').getContext('2d'),
-      r = random(32);
-    g.clearRect(0, 0, 920, 390);
-    const nodes = [];
-    for (let i = 0; i < 44; i++) {
-      const a = i * 0.91,
-        b = Math.sqrt(i / 44),
-        x = 450 + 376 * b * Math.cos(a),
-        y = 198 + 162 * b * Math.sin(a);
-      nodes.push([x, y]);
-    }
-    for (const [x, y] of nodes) {
-      for (const [a, b] of nodes) {
-        if (Math.hypot(x - a, y - b) < 168) {
-          g.beginPath();
-          g.moveTo(x, y);
-          g.lineTo(a, b);
-          stroke(g, '#528ffb35', 1.2);
-        }
-      }
-    }
-    nodes.forEach(([x, y], i) => {
-      if (i % 7 === 0) {
-        dot(g, x, y, 28, '#4576fb18');
-        dot(g, x, y, 18, '#a9ceff8a');
-      }
-      dot(g, x, y, i % 7 === 0 ? 10 : r() * 5 + 3, i % 7 === 0 ? '#2e61fa' : '#72a6ff');
-    });
-  }
   function covers() {
     document.querySelectorAll('.bookcard canvas').forEach((e, i) => {
       const g = e.getContext('2d'),
@@ -372,9 +343,172 @@
       for (let k = 0; k < 190; k++) dot(g, z() * w, z() * h, z() * 1.85, '#e1faff9e');
     });
   }
+  // The still illustration is cached in #book. Only the light trails and one turning leaf are redrawn.
+  let restPoint,
+    connected = false;
+  function connectMotion() {
+    if (connected) return;
+    connected = true;
+    const layer = $('leaf'),
+      shell = layer.parentElement;
+    const c = layer.getContext('2d'),
+      reduce = matchMedia('(prefers-reduced-motion: reduce)');
+    const TWO_PI = Math.PI * 2;
+    const easing = (x) => x * x * (3 - 2 * x);
+    let visible = false,
+      t = 0,
+      last = 0,
+      frame = 0;
+    function running() {
+      return !reduce.matches && visible && !document.hidden && !$('pop').open;
+    }
+    c.setTransform(1.5, 0, 0, 1.5, 0, 0);
+    c.lineJoin = 'round';
+    c.lineCap = 'round';
+    // A flexible sheet pivots about the binding. Delay between the tip and spine bends the paper.
+    function turn(f) {
+      const p = easing(f);
+      const bend = Math.sin(p * Math.PI);
+      function curve(u, v) {
+        const a = restPoint(1, v, u),
+          b = restPoint(-1, v, u);
+        const hingeX = 422 + 13 * v,
+          hingeY = 234 + 224 * v;
+        const angle = p * Math.PI + bend * ((1 - u) * 0.51 + (v - 0.5) * 0.34);
+        const k = (1 - Math.cos(angle)) * 0.5,
+          lift = Math.sin(angle);
+        const depth = lift * lift;
+        // Foreshorten along the depth axis as the page approaches the viewer.
+        const x = hingeX + (a[0] - hingeX) * (1 - k) + (b[0] - hingeX) * k;
+        const flat = (1 - k) * a[1] + k * b[1];
+        const y = flat * (1 - depth) + (hingeY - u * (207 + 44 * v)) * depth - 7 * lift * u;
+        return [x, y];
+      }
+      const path = (k, v, start, end, move) => {
+        for (let i = 0; i <= 24; i++) {
+          const xy = curve(start + ((end - start) * i) / 24, v);
+          if (move && i === 0) k.moveTo(...xy);
+          else k.lineTo(...xy);
+        }
+      };
+      const clip = new Path2D();
+      path(clip, 0, 0, 1, true);
+      for (let i = 1; i < 14; i++) clip.lineTo(...curve(1, i / 14));
+      path(clip, 1, 1, 0, false);
+      clip.closePath();
+      const face = curve(1, 0.55);
+      const g = gradient(
+        c,
+        428,
+        365,
+        face[0],
+        face[1],
+        p < 0.5 ? ['#689efb', '#c7dfff', '#fbffff', '#d1e9ff'] : ['#5089eb', '#b6d9ff', '#e8f6ff', '#ffffff'],
+      );
+      c.save();
+      c.globalAlpha = Math.min(1, 6 * f, 6 * (1 - f));
+      c.shadowBlur = 18 * bend;
+      c.shadowColor = 'rgba(6,58,176,.22)';
+      c.shadowOffsetY = 10 * bend;
+      c.fillStyle = g;
+      c.fill(clip);
+      c.shadowColor = 'transparent';
+      c.lineWidth = 1.35;
+      c.strokeStyle = '#6cafff';
+      c.stroke(clip);
+      c.clip(clip);
+      for (let i = 0; i < 23; i++) {
+        if ([1, 10, 18].includes(i)) continue;
+        c.beginPath();
+        path(c, 0.093 + 0.0354 * i, 0.142, [0, 9, 17, 22].includes(i) ? 0.68 : 0.88, true);
+        stroke(c, i === 0 ? '#316beaab' : '#5599ee88', i === 0 ? 4.1 : 1.3);
+      }
+      c.beginPath();
+      path(c, 0.985, 0, 1, true);
+      stroke(c, '#fff', 2.5);
+      c.restore();
+    }
+    // Travelling highlights follow the same ellipses as the printed orbits.
+    function comet(rot, rx, ry, q, color) {
+      c.save();
+      c.translate(445, 316);
+      c.rotate(rot);
+      const x = rx * Math.cos(q),
+        y = ry * Math.sin(q);
+      const g = gradient(c, rx * Math.cos(q - 0.43), ry * Math.sin(q - 0.43), x, y, [
+        color + '00',
+        color + '7a',
+        color + 'fa',
+      ]);
+      c.beginPath();
+      c.ellipse(0, 0, rx, ry, 0, q - 0.43, q);
+      stroke(c, g, 1.65);
+      dot(c, x, y, 9, color + '20');
+      dot(c, x, y, 4.6, '#fff');
+      dot(c, x, y, 3.4, color);
+      c.restore();
+    }
+    function render() {
+      c.clearRect(0, 0, 880, 620);
+      const phase = (t + 7.92) % 9.5;
+      comet(-0.341, 412, 156, (t / 11.8 + 0.34) * TWO_PI, '#3266ff');
+      comet(0.262, 391, 162, (t / 15.2 + 0.73) * TWO_PI, '#39b7fb');
+      if (phase < 2.32) turn(phase / 2.32);
+      for (let i = 0; i < 29; i++) {
+        const f = (t / 6.7 + i * 0.382) % 1;
+        const a = i % 2 ? 1 : -1;
+        let x = 435 + a * (f * 336 + 18 * Math.sin(17 * i + f * 3));
+        let y = 420 - (i % 6) * 14 - 201 * Math.sin(f * 1.62) - 62 * f + 25 * Math.sin(3 * i + 5 * f);
+        const glow = Math.sin(f * Math.PI);
+        c.globalAlpha = glow * 0.87;
+        if (i % 5 === 0) star(c, x, y, 4.3 + 1.6 * Math.sin(2 * t + i), '#289bffe0');
+        else {
+          dot(c, x, y, 3.6, '#168fff40');
+          dot(c, x, y, 1.65, '#ffffff');
+        }
+      }
+      c.globalAlpha = 1;
+    }
+    function tick(now) {
+      if (!running()) {
+        frame = 0;
+        last = 0;
+        return;
+      }
+      if (!last || now - last >= 1000 / 36) {
+        if (last) t += Math.min(80, now - last) / 1000;
+        last = now;
+        render();
+      }
+      frame = requestAnimationFrame(tick);
+    }
+    function reconcile() {
+      if (!running()) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+        last = 0;
+        if (reduce.matches) c.clearRect(0, 0, 880, 620);
+      } else if (!frame) frame = requestAnimationFrame(tick);
+    }
+    reduce.addEventListener('change', reconcile);
+    new MutationObserver(reconcile).observe($('pop'), { attributes: true, attributeFilter: ['open'] });
+    document.addEventListener('visibilitychange', reconcile);
+    if ('IntersectionObserver' in window) {
+      new IntersectionObserver(
+        ([entry]) => {
+          visible = entry.isIntersecting;
+          reconcile();
+        },
+        { threshold: 0 },
+      ).observe(shell);
+    } else visible = true;
+    reconcile();
+  }
+
   window.paintDeepRead = () => {
     book();
-    diagram();
+
     covers();
+    connectMotion();
   };
 })();

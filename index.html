@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -8,7 +8,15 @@
       name="description"
       content="用 DeepRead 把论文、书籍、视频、网页和代码仓库整理成结构化 Markdown 笔记，沿引用核查原文，对照阅读实测与公开评测。"
     />
-    <meta name="theme-color" content="#ffffff" />
+    <meta name="theme-color" content="#071327" />
+    <script>
+      try {
+        if (localStorage.getItem('dr-theme') === 'light') {
+          document.documentElement.dataset.theme = 'light';
+          document.querySelector('meta[name="theme-color"]').content = '#ffffff';
+        }
+      } catch {}
+    </script>
     <link rel="canonical" href="https://pensivefei.github.io/deep-read-summarize/" />
     <meta property="og:title" content="DeepRead · 开源精读与研究" />
     <meta property="og:description" content="让每一次精读都有据可查。浏览精读笔记、公开评测与研究方向。" />
@@ -19,9 +27,9 @@
       content="https://pensivefei.github.io/deep-read-summarize/assets/deepread-hero.webp"
     />
     <link rel="icon" href="assets/mark.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="assets/styles.css?v=7bf324fb3f" />
-    <script defer src="assets/art.js?v=094eccdb26"></script>
-    <script defer src="assets/site.js?v=6f437c5f94"></script>
+    <link rel="stylesheet" href="assets/styles.css?v=c6b00dd8dc" />
+    <script defer src="assets/art.js?v=49b6fdff67"></script>
+    <script defer src="assets/site.js?v=1a3a133b85"></script>
   </head>
   <body>
     <a href="#main-content" class="skip">跳到正文</a>
@@ -41,7 +49,7 @@
           ><a href="#lab">评测实验室</a><a href="#library">笔记馆</a><a href="#community">社区</a>
         </nav>
         <div class="tools">
-          <button id="mode" class="ico" aria-label="切换至深色模式" title="切换主题">
+          <button id="mode" class="ico" aria-label="切换至浅色模式" title="切换主题">
             <svg
               viewBox="0 0 24 24"
               fill="none"
@@ -115,7 +123,101 @@
                 >
               </div>
             </div>
-            <div class="illus" aria-hidden="true"><canvas id="book" width="1760" height="1240"></canvas></div>
+            <div class="illus">
+              <canvas id="book" width="1760" height="1240" aria-hidden="true"></canvas>
+              <canvas id="leaf" width="1320" height="930" aria-hidden="true"></canvas>
+            </div>
+          </div>
+        </div>
+        <div class="wrap impact" id="impact" role="group" aria-label="开源成果">
+          <div class="metrics">
+            <a
+              class="metric"
+              href="https://api.npmjs.org/downloads/range/2026-08-21:2026-12-17/deep-read-summarize"
+              data-insight="downloads"
+              title="查看每日下载趋势"
+              aria-label="npm 下载次数 22,637，查看每日下载趋势"
+              ><span class="amount">22,637<span class="spark" aria-hidden="true"></span></span
+              ><span class="m-label"
+                ><svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.65"
+                  stroke-linejoin="round"
+                  stroke-linecap="round"
+                  aria-hidden="true"
+                >
+                  <path d="M12 3v12m-5-5 5 5 5-5M4 16v3q0 2 2 2h12q2 0 2-2v-3" /></svg
+                >npm 下载次数</span
+              ></a
+            ><a
+              class="metric"
+              href="https://github.com/PensiveFei/deep-read-summarize/stargazers"
+              data-insight="stars"
+              title="查看仓库数据与社区收录"
+              aria-label="Github star 94，查看仓库数据与社区收录"
+              ><span class="amount">94</span
+              ><span class="m-label"
+                ><svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.65"
+                  stroke-linejoin="round"
+                  stroke-linecap="round"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="m12 2 3.07 6.34 6.93 1-5.02 4.9L18.16 21 12 17.7 5.84 21l1.17-6.76L2 9.34l6.93-1Z"
+                  /></svg
+                >Github star</span
+              ></a
+            ><a
+              class="metric"
+              href="https://www.npmjs.com/package/deep-read-summarize?activeTab=versions"
+              data-insight="versions"
+              title="查看关键版本历程"
+              aria-label="npm 发布版本 34，查看关键版本历程"
+              ><span class="amount">34</span
+              ><span class="m-label"
+                ><svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.65"
+                  stroke-linejoin="round"
+                  stroke-linecap="round"
+                  aria-hidden="true"
+                >
+                  <path d="M12 2 3 7v10l9 5 9-5V7ZM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5v4" /></svg
+                >npm 发布版本</span
+              ></a
+            ><a
+              class="metric"
+              href="https://github.com/PensiveFei/deep-read-summarize/blob/v0.9.1/benchmarks/quality/README.md"
+              data-insight="benchmark"
+              title="查看样本构成和评测方法"
+              aria-label="公开评测样本 16，查看样本构成和评测方法"
+              ><span class="amount">16</span
+              ><span class="m-label"
+                ><svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.65"
+                  stroke-linejoin="round"
+                  stroke-linecap="round"
+                  aria-hidden="true"
+                >
+                  <path d="M8 3h8m-6 0v6L4 18a2 2 0 0 0 2 3h12a2 2 0 0 0 2-3l-6-9V3M7 14h10" /></svg
+                >公开评测样本</span
+              ></a
+            >
+          </div>
+          <div class="asof">
+            <span>npm 下载统计至 2026.12.17，其他数据截至 12.18</span
+            ><button data-insight="downloads">查看趋势与来源</button>
           </div>
         </div>
         <div class="wrap types" id="features">
@@ -257,73 +359,282 @@
         </div>
       </section>
       <section id="research" class="research band" aria-labelledby="rh">
-        <div class="wrap block researchgrid">
-          <div class="lead">
-            <div class="kicker">Research</div>
-            <h2 id="rh">AI 如何读得更可靠？</h2>
-            <p>从长文阅读中遇到的误判、遗漏和修订问题出发，我们整理了六个值得验证的研究问题。</p>
-            <div class="researchart" aria-hidden="true">
-              <canvas id="net" width="920" height="390"></canvas>
-            </div>
-            <a class="link" href="https://github.com/PensiveFei/deep-read-summarize/discussions/25"
-              ><svg
+        <div class="wrap block research-body">
+          <div class="kicker">Research</div>
+          <div class="research-title">
+            <h2 id="rh">智能体与可靠推理</h2>
+            <a href="https://github.com/PensiveFei/deep-read-summarize/discussions/25" class="link"
+              >参与讨论
+              <svg
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                stroke-width="1.75"
+                stroke-width="1.8"
                 stroke-linecap="round"
                 stroke-linejoin="round"
                 aria-hidden="true"
               >
-                <path
-                  d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-6 4v-4a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2ZM8 9h8M8 13h5"
-                /></svg
-              >参与方向讨论</a
-            >
+                <path d="M5 19L18 6M6 6h12v12" /></svg
+            ></a>
           </div>
           <div id="questions">
-            <details open>
-              <summary>证据核验<small>已支持逐字核对</small></summary>
-              <p>
-                引文能定位，结论就成立吗？在已有的逐字匹配之外，尝试逐条标出实验条件、数值与原文证据，区分支持、矛盾和证据不足。
-              </p>
-              <a href="#reliability">查看核查案例</a>
-            </details>
-            <details>
-              <summary>阅读质量评测<small>已有基准</small></summary>
-              <p>
-                相同的事实换一种说法，评分会变化吗？用相同样本比较关键事实覆盖率、引文定位和人工复核结果，单独分析跨段证据引起的误判。
-              </p>
-              <a href="#lab">查看评测方法</a>
-            </details>
-            <details>
-              <summary>智能体修订与可靠性<small>有回归记录</small></summary>
-              <p>
-                第二次修订还能带来多少改善？逐轮比较修复的错误、新增的错误和丢失的信息，研究何时应停止或退回前一稿。
-              </p>
+            <article class="topic">
+              <div class="topic-art">
+                <img
+                  width="621"
+                  height="412"
+                  loading="lazy"
+                  decoding="async"
+                  src="assets/research-revision.webp"
+                  alt=""
+                />
+              </div>
+              <h3>
+                <button type="button" aria-haspopup="dialog" aria-describedby="q-revision">
+                  智能体修订与可靠性<svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M4 12h15m-6-6 6 6-6 6" />
+                  </svg>
+                </button>
+              </h3>
+              <p id="q-revision">该继续修订，还是退回上一稿？</p>
+              <template>
+                <h3>回归观察</h3>
+                <p>
+                  DeepRead 对情绪智力论文的笔记做了两轮修订。修订稿的 10
+                  条引文都能在原文中定位，但最后一轮审核只返回了第 1 和第 3 块的证据，遗漏了第 2 和第 4 块。
+                </p>
+                <h3>停止与回退</h3>
+                <p>
+                  计划比较两种策略。一组固定修订两轮，另一组根据证据的完整性决定采纳、回退或交给人复核。逐稿对照，统计修复了多少错误，又引入了多少新错误。
+                </p>
+                <a
+                  class="link"
+                  href="https://github.com/PensiveFei/deep-read-summarize/blob/v0.9.1/notes/2026-12-18-flash-091/README.md#情绪智力"
+                  >查看回归记录
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M5 19L18 6M6 6h12v12" /></svg
+                ></a>
+              </template>
+            </article>
+            <article class="topic">
+              <div class="topic-art">
+                <img
+                  width="621"
+                  height="412"
+                  loading="lazy"
+                  decoding="async"
+                  src="assets/research-memory.webp"
+                  alt=""
+                />
+              </div>
+              <h3>
+                <button type="button" aria-haspopup="dialog" aria-describedby="q-memory">
+                  长上下文与智能体记忆<svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M4 12h15m-6-6 6 6-6 6" />
+                  </svg>
+                </button>
+              </h3>
+              <p id="q-memory">读到结论时，模型还记得开头的条件吗？</p>
+              <template>
+                <h3>现有机制</h3>
+                <p>
+                  DeepRead
+                  可以根据模型的上下文容量规划分块。论文的方法、结果和附录常常隔着几十页，分块后，一条结论所依赖的实验条件可能留在更早的片段里。
+                </p>
+                <h3>记忆检索实验</h3>
+                <p>
+                  让一项实验的限定条件与结果相隔不同距离，在相同上下文预算下比较滑动窗口、分层摘要和按需检索。检查模型能否找回条件，并指出对应的原文位置。
+                </p>
+                <a
+                  class="link"
+                  href="https://github.com/PensiveFei/deep-read-summarize/blob/v0.9.1/docs/CONTEXT_BUDGET.md"
+                  >查看分块设计
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M5 19L18 6M6 6h12v12" /></svg
+                ></a>
+              </template>
+            </article>
+            <article class="topic">
+              <div class="topic-art">
+                <img
+                  width="621"
+                  height="412"
+                  loading="lazy"
+                  decoding="async"
+                  src="assets/research-formation.webp"
+                  alt=""
+                />
+              </div>
+              <h3>
+                <button type="button" aria-haspopup="dialog" aria-describedby="q-coordination">
+                  多智能体协作<svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M4 12h15m-6-6 6 6-6 6" />
+                  </svg>
+                </button>
+              </h3>
+              <p id="q-coordination">看过初稿的智能体还能独立复核吗？</p>
+              <template>
+                <h3>研究设想</h3>
+                <p>
+                  一个智能体写下结论，另一个负责复核。如果复核者先看到了初稿，它可能沿用初稿的错误解释。怎样知道两次判断是否真的独立？
+                </p>
+                <h3>独立核验实验</h3>
+                <p>
+                  给一组复核者先看初稿，另一组先读原文并独立提取证据。固定模型与总用量，比较两组重复同一错误的频率，并核查出现分歧时各自引用了哪段材料。
+                </p>
+                <a class="link" href="#reliability"
+                  >查看核查案例
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M4 12h15m-6-6 6 6-6 6" /></svg
+                ></a>
+              </template>
+            </article>
+            <article class="topic">
+              <div class="topic-art">
+                <img
+                  width="621"
+                  height="412"
+                  loading="lazy"
+                  decoding="async"
+                  src="assets/research-multimodal.webp"
+                  alt=""
+                />
+              </div>
+              <h3>
+                <button type="button" aria-haspopup="dialog" aria-describedby="q-multimodal">
+                  多模态证据对齐<svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M4 12h15m-6-6 6 6-6 6" />
+                  </svg>
+                </button>
+              </h3>
+              <p id="q-multimodal">讲者说“这条曲线”时，指的是哪一条？</p>
+              <template>
+                <h3>研究设想</h3>
+                <p>
+                  一页幻灯片上可能有多条曲线，讲者只用鼠标指了其中一条。现有视频记录只核对了已取得的字幕和时间码，还无法判断画面上究竟是哪条曲线。
+                </p>
+                <h3>跨模态定位实验</h3>
+                <p>
+                  将语音片段、字幕时间窗和幻灯片关键帧放在同一条时间轴上。比较仅用字幕和结合画面时的表现，检查指代是否正确、时间偏差有多大，以及证据不足时能否保留不确定性。
+                </p>
+                <a
+                  class="link"
+                  href="https://github.com/PensiveFei/deep-read-summarize/blob/v0.9.1/notes/2026-12-18-flash-091/README.md#大语言模型入门"
+                  >查看视频核验记录
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M5 19L18 6M6 6h12v12" /></svg
+                ></a>
+              </template>
+            </article>
+          </div>
+          <div class="research-news">
+            <h3>近期进展</h3>
+            <div class="research-updates">
               <a
                 href="https://github.com/PensiveFei/deep-read-summarize/blob/v0.9.1/notes/2026-12-18-flash-091/README.md"
-                >阅读回归记录</a
-              >
-            </details>
-            <details>
-              <summary>自适应阅读与成本<small>拟研究</small></summary>
-              <p>
-                同样的推理预算该花在哪里？在相同模型、输入与预算下，对照整篇复查与局部复查，比较漏检、耗时和实际用量。
-              </p>
-            </details>
-            <details>
-              <summary>多文献综合与版本追踪<small>拟研究</small></summary>
-              <p>
-                两篇论文结论相反，是否因为实验条件不同？按数据集、模型和评价指标对齐证据，追踪论文改版后哪些笔记需要更新。
-              </p>
-            </details>
-            <details>
-              <summary>人机协作与学习<small>拟研究</small></summary>
-              <p>
-                主动回查原文能让人记得更久吗？比较独立阅读、只读笔记与带着问题回查原文，观察理解、辨错和一周后的知识保留。
-              </p>
-            </details>
+                ><time datetime="2026-12-18">12.18</time><span>两篇论文和一场讲座的质检回归记录</span
+                ><svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M5 19L18 6M6 6h12v12" /></svg
+              ></a>
+              <a href="https://github.com/PensiveFei/deep-read-summarize/blob/v0.9.1/CHANGELOG.md#人工评测"
+                ><time datetime="2026-12-16">12.16</time><span>47 份候选与对照笔记的人工评测</span
+                ><svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M5 19L18 6M6 6h12v12" /></svg
+              ></a>
+              <a href="https://github.com/PensiveFei/deep-read-summarize/blob/v0.9.1/docs/CONTEXT_BUDGET.md"
+                ><time datetime="2026-12-07">12.07</time><span>长文如何按模型的上下文预算分块</span
+                ><svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M5 19L18 6M6 6h12v12" /></svg
+              ></a>
+            </div>
           </div>
         </div>
       </section>

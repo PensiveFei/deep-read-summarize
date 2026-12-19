@@ -2,13 +2,34 @@
   'use strict';
   const $ = (s) => document.querySelector(s),
     $$ = (s) => Array.from(document.querySelectorAll(s));
-  const setPressed = (s, btn) => $$(s).forEach((b) => b.setAttribute('aria-pressed', String(btn === b)));
+  function setPressed(s, btn) {
+    const buttons = $$(s);
+    const previous = buttons.findIndex((el) => el.getAttribute('aria-pressed') === 'true');
+    const index = buttons.indexOf(btn);
+    if (index === previous) return;
+    buttons.forEach((b) => b.setAttribute('aria-pressed', String(btn === b)));
+    if (previous < 0) return;
+    const dir = index > previous ? 1 : -1;
+    if (btn.hasAttribute('data-case')) panel($('#casepaper'), dir);
+    if (btn.hasAttribute('data-version')) panel($('#version'), dir);
+    if (btn.hasAttribute('data-install')) panel($('#instructions'), dir);
+    if (btn.hasAttribute('data-lab')) {
+      const content = $('#' + btn.dataset.lab);
+      reveals?.unobserve(content);
+      panel(content, dir);
+      if (content.id === 'runs') bars();
+    }
+  }
   const pop = $('#pop'),
     sheet = $('#popcontent');
   function display(body) {
-    sheet.innerHTML = body;
+    if (typeof body === 'string') sheet.innerHTML = body;
+    else sheet.replaceChildren(body);
     if (!pop.open) pop.showModal();
-    else $('.closer').focus();
+    else {
+      $('.closer').focus();
+      panel(sheet);
+    }
     pop.scrollTop = 0;
   }
   $('.closer').onclick = () => pop.close();
@@ -34,22 +55,192 @@
       menu.focus();
     }
   });
-  const nav = $$('.nav a'),
+  // Let ordinary scrolling, modified clicks and history navigation keep their native behavior.
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+  const canMove = () => !reduce.matches && !!Element.prototype.animate;
+  const ease = 'cubic-bezier(.18,.76,.22,1)';
+  const animations = new Map();
+  function move(el, start, end, duration = 420, delay = 0) {
+    if (!el || !canMove()) return;
+    animations.get(el)?.cancel();
+    const a = el.animate([start, end], { duration, delay, easing: ease, fill: 'backwards' });
+    animations.set(el, a);
+    const clear = () => {
+      if (animations.get(el) === a) animations.delete(el);
+    };
+    a.oncancel = a.onfinish = clear;
+  }
+  function panel(el, direction = 1) {
+    move(el, { opacity: 0.34, translate: direction * 15 + 'px 0' }, { opacity: 1, translate: 'none' }, 310);
+  }
+  function bars() {
+    $$('#timings .bar').forEach((bar, i) =>
+      move(bar, { scale: '.025 1' }, { scale: '1 1' }, 650, 90 + i * 100),
+    );
+  }
+  const navBar = $('#nav'),
+    nav = $$('.nav a'),
     targets = nav.map((a) => $(a.hash));
-  function active() {
-    let j = 0;
-    targets.forEach((s, i) => {
-      if (s.getBoundingClientRect().top < innerHeight * 0.32) j = i;
-    });
-    if (innerHeight + scrollY >= document.documentElement.scrollHeight - 3) j = 4;
+  let selected = -1;
+  function highlight(index, resize = false) {
+    if (index === selected && !resize) return;
+    selected = index;
     nav.forEach((a, i) => {
-      if (i === j) a.setAttribute('aria-current', 'location');
+      if (i === index) a.setAttribute('aria-current', 'location');
       else a.removeAttribute('aria-current');
     });
+    const link = nav[index];
+    navBar.style.setProperty('--cursor-x', link.offsetLeft + 'px');
+    navBar.style.setProperty('--cursor-width', link.offsetWidth + 'px');
   }
-  addEventListener('scroll', active, { passive: true });
-  addEventListener('resize', active);
+  let pending;
+  function active(resize = false) {
+    if (pending) return;
+    let i = 0;
+    // History restores the reading position, which can be between two headings.
+    const readingLine = Math.min(440, (innerHeight + $('#mast').offsetHeight) / 2);
+    targets.forEach((s, j) => {
+      if (s.getBoundingClientRect().top < readingLine) i = j;
+    });
+    if (innerHeight + scrollY >= document.documentElement.scrollHeight - 3) i = targets.length - 1;
+    highlight(i, resize);
+  }
   active();
+  navBar.classList.add('tracked');
+  addEventListener('scroll', () => active(), { passive: true });
+  addEventListener('resize', () => active(true));
+  if ('ResizeObserver' in window) new ResizeObserver(() => active(true)).observe(navBar);
+
+  // Each visible row shares one beat. Subsequent rows are revealed when they actually enter the viewport.
+  const pieces = [
+    '.hero-text > *',
+    '.illus',
+    '#features',
+    '.trace > *',
+    '.research-body > .kicker',
+    '.research-title',
+    '.topic',
+    '.research-news > h3',
+    '.labheading',
+    '.labcontent',
+    '.desc',
+    '.bookcard',
+    '.community .lead > *',
+    '.paths article',
+  ].join(',');
+  function enter(el, direction, delay) {
+    const art = el.matches('.topic,.bookcard,.illus');
+    const shift = art ? 32 : 19;
+    const start = { opacity: art ? 0.16 : 0.24, translate: '0 ' + direction * shift + 'px' };
+    const end = { opacity: 1, translate: 'none' };
+    if (art) {
+      start.scale = '.967';
+      end.scale = '1';
+    }
+    move(el, start, end, art ? 570 : 460, delay);
+    if (el.id === 'runs') bars();
+  }
+  const reveals =
+    'IntersectionObserver' in window
+      ? new IntersectionObserver(
+          (entries) => {
+            let count = 0;
+            for (const { target, isIntersecting } of entries) {
+              if (!isIntersecting) continue;
+              reveals.unobserve(target);
+              enter(target, 1, Math.min(3, count++) * 55);
+            }
+          },
+          { rootMargin: '0px 0px -4% 0px', threshold: 0.04 },
+        )
+      : null;
+  function arrive(section, direction) {
+    const items = Array.from(section.querySelectorAll(pieces));
+    if (section.id === 'community') items.push($('.footer'));
+    if (section.id === 'product' && $('.metrics.arrived')) items.push($('#impact'));
+    const mastHeight = $('#mast').offsetHeight;
+    const visible = items.filter((el) => {
+      const box = el.getBoundingClientRect();
+      return box.height > 0 && box.bottom > mastHeight && box.top < innerHeight;
+    });
+    visible.forEach((el, i) => {
+      reveals?.unobserve(el);
+      enter(el, direction, Math.min(i, 6) * 48);
+    });
+  }
+  function cancelTrip() {
+    if (!pending) return;
+    pending.onfinish = null;
+    pending.cancel();
+    pending = null;
+    active(true);
+  }
+  function travel(anchor, target) {
+    cancelTrip();
+    const section = target.closest('main > section');
+    const index = targets.indexOf(section);
+    const offset = target.getBoundingClientRect().top - $('#mast').offsetHeight;
+    const direction = offset < 0 ? -1 : 1;
+    const distance = Math.min(
+      Math.abs(offset),
+      direction === 1 ? Math.max(0, document.documentElement.scrollHeight - innerHeight - scrollY) : scrollY,
+    );
+    highlight(index);
+    function land() {
+      pending?.cancel();
+      pending = null;
+      // Setting the real fragment preserves deep links, back/forward and keyboard navigation.
+      const root = document.documentElement;
+      root.classList.add('landing');
+      try {
+        if (location.hash !== anchor.hash) location.hash = anchor.hash;
+        target.scrollIntoView({ block: 'start', behavior: 'instant' });
+      } finally {
+        root.classList.remove('landing');
+      }
+      active(true);
+      if (distance > 6) arrive(section, direction);
+    }
+    if (distance < 72) {
+      land();
+      return;
+    }
+    // A very short outgoing fade avoids flying through every intermediate section.
+    pending = document
+      .querySelector('main')
+      .animate([{ opacity: 1 }, { opacity: 0.26 }], { duration: 115, easing: 'ease-in', fill: 'forwards' });
+    pending.onfinish = land;
+  }
+  document.addEventListener('click', (e) => {
+    if (
+      !canMove() ||
+      e.defaultPrevented ||
+      e.button !== 0 ||
+      e.shiftKey ||
+      e.altKey ||
+      e.ctrlKey ||
+      e.metaKey
+    )
+      return;
+    const a = e.target.closest('a[href^="#"]');
+    if (!a || a.target || a.hasAttribute('download') || !a.hash) {
+      cancelTrip();
+      return;
+    }
+    const target = document.getElementById(a.hash.slice(1));
+    if (!target || !targets.includes(target.closest('main > section'))) return;
+    e.preventDefault();
+    travel(a, target);
+  });
+  for (const event of ['wheel', 'touchstart', 'keydown', 'popstate']) {
+    addEventListener(event, cancelTrip, { passive: true });
+  }
+  reduce.addEventListener('change', () => {
+    if (!reduce.matches) return;
+    pending?.finish();
+    animations.forEach((a) => a.cancel());
+  });
+
   function setTheme(mode) {
     document.documentElement.dataset.theme = mode;
     const isDark = mode === 'dark';
@@ -424,6 +615,218 @@
     display(
       '<div class="kicker">DeepRead</div><h2 id="popTitle">官网二维码</h2><img class="qrimage" src="assets/deepread-showcase-qr.png" alt="官网二维码"><p class="small"><a href="https://pensivefei.github.io/deep-read-summarize/">https://pensivefei.github.io/deep-read-summarize/</a></p><a class="btn main" href="assets/deepread-showcase-qr.png" download="DeepRead-GitHub-Pages-QR.png">下载二维码</a>',
     );
+  // Frozen to the last complete UTC day in this snapshot. The site never makes a background request.
+  const daily = [
+    311, 38, 30, 30, 163, 34, 24, 289, 100, 35, 32, 38, 27, 44, 19, 35, 22, 26, 38, 26, 183, 69, 56, 45, 38,
+    35, 25, 44, 22, 28, 35, 27, 26, 26, 178, 70, 34, 47, 212, 109, 109, 90, 88, 79, 70, 258, 109, 104, 102,
+    76, 247, 260, 162, 334, 311, 286, 186, 418, 534, 576, 560, 402, 360, 433, 498, 476, 295, 285, 321, 223,
+    181, 157, 368, 203, 221, 198, 323, 206, 219, 173, 196, 396, 434, 467, 188, 189, 343, 212, 445, 210, 361,
+    203, 366, 195, 179, 143, 129, 129, 127, 115, 108, 289, 135, 139, 211, 119, 155, 99, 305, 167, 358, 171,
+    122, 325, 242, 430, 302, 428, 334,
+  ];
+  const sums = [];
+  daily.forEach((qty, i) => sums.push(qty + (sums[i - 1] || 0)));
+  const end = daily.length - 1;
+  const format = (n) => n.toLocaleString('en-US');
+  const shortDate = (i) => new Date(Date.UTC(2026, 7, 21 + i)).toISOString().slice(5, 10).replace('-', '.');
+  const dataHome = 'https://github.com/PensiveFei/deep-read-summarize';
+  const npmStats = 'https://api.npmjs.org/downloads/range/2026-08-21:2026-12-17/deep-read-summarize';
+  const benchmarkURL = dataHome + '/blob/v0.9.1/benchmarks/quality/README.md';
+  function pathFor(list, w, h, ceiling) {
+    return list
+      .map((n, i) =>
+        [i ? 'L' : 'M', ((i * w) / end).toFixed(2), (h - (n * h) / ceiling).toFixed(2)].join(' '),
+      )
+      .join(' ');
+  }
+  function drawMini() {
+    const line = pathFor(sums, 108, 40, sums[end]);
+    $('.spark').innerHTML =
+      '<svg viewBox="-2 -5 116 48" fill="none"><defs><linearGradient id="wisp" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".26"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs><path d="' +
+      line +
+      ' L108 42 H0Z" fill="url(#wisp)"/><path class="tracing" pathLength="1" d="' +
+      line +
+      '" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"/><circle cx="108" cy="0" r="3.4" fill="currentColor"/></svg>';
+  }
+  drawMini();
+  const milestones = [
+    ['12.18', '0.9.1', '修复引文与时间戳核对，记录修订被拒绝的原因。'],
+    ['12.16', '0.9.0', '加入本地文本精读和 Node CLI。'],
+    ['12.07', '0.8.0', '支持根据模型的上下文容量规划分块。'],
+    ['11.30', '0.7.0', '加入博客和代码仓库精读。'],
+    ['08.21', '0.2.0', '首次在 npm 发布 deep-read-summarize。'],
+  ];
+  function versionTimeline() {
+    return (
+      '<h3>2026 年关键版本</h3><ol class="timeline">' +
+      milestones
+        .map(([d, v, t]) => '<li><time>' + d + '</time><b>v' + v + '</b><span>' + t + '</span></li>')
+        .join('') +
+      '</ol><p class="small">截至 12 月 18 日，npm 收录了 34 个已发布版本。这里选列其中五个。</p><div class="actions"><a class="btn main" href="' +
+      dataHome +
+      '/blob/v0.9.1/CHANGELOG.md">完整更新日志</a><a class="btn light" href="https://www.npmjs.com/package/deep-read-summarize?activeTab=versions">npm 版本列表</a></div>'
+    );
+  }
+  const insights = {
+    downloads: [
+      'npm 下载趋势',
+      '<div class="plot-head"><div class="readout"><span id="day"></span><strong id="value"></strong></div><div class="switch" aria-label="下载图表显示方式"><button data-series="all" aria-pressed="true">累计</button><button data-series="day" aria-pressed="false">每日</button></div></div><div class="plot"><svg viewBox="0 0 460 165" aria-hidden="true" preserveAspectRatio="none"></svg><input type="range" min="0" max="' +
+        end +
+        '" value="' +
+        end +
+        '" aria-label="选择统计日期，左右键逐日切换"></div><div class="ticks"><span>08.21</span><span>09.20</span><span>10.19</span><span>11.18</span><span>12.17</span></div><p class="small" id="peak"></p><p class="small">统计期为 2026.08.21 至 12.17，按 UTC 自然日计算。重复安装和自动化流程都可能计入包下载次数，无法据此推算实际用户数。</p><a class="link" href="' +
+        npmStats +
+        '">查看 npm 每日原始数据</a>',
+    ],
+    stars: [
+      'GitHub 与社区',
+      '<div class="gh-numbers"><div><strong>94</strong>Github star</div><div><strong>9</strong>仓库分叉</div></div><p>截至 2026.12.18，DeepRead 已收录在 DSH 社区插件目录中。你可以从使用指南开始，也可以参与公开讨论，提出希望改进的功能。</p><div class="actions"><a class="btn main" href="' +
+        dataHome +
+        '/stargazers">查看 Github star</a><a class="btn light" href="https://github.com/dshworks/awesome-dsh-plugins/blob/1866e7c1660a8602cf4320dda9467890b2bb4f50/README.md#knowledge--research">查看社区收录</a></div><p class="small"><a href="' +
+        dataHome +
+        '/forks">查看仓库分叉</a> · 统计为当日快照，实时数字可能变化。</p>',
+    ],
+    versions: ['从插件到精读引擎', versionTimeline()],
+    benchmark: [
+      '公开评测样本',
+      '<p>精读质量基准 v1 收录论文、网页、书籍片段和视频逐字稿四类材料，每类各 4 份。</p><div class="sample-grid" aria-hidden="true">' +
+        Array.from(
+          { length: 16 },
+          (_, i) => '<i class="' + (i % 4 === 3 ? 'excerpt' : 'fiction') + '"></i>',
+        ).join('') +
+        '</div><div class="sample-key"><span><i class="fiction"></i>12 份自编模拟材料</span><span><i class="excerpt"></i>4 份真实短摘录</span></div><p>这些短材料帮助检查笔记是否保留关键事实、引文和限制条件。参考标注仍需独立复核，样本量不足以推断整体准确率。</p><div class="actions"><a href="#lab" class="btn main" id="to-method">查看评测方法</a><a class="btn light" href="' +
+        benchmarkURL +
+        '">获取样本与模板</a></div>',
+    ],
+  };
+  function plot() {
+    const input = $('.plot input'),
+      chart = $('.plot svg');
+    let total = true;
+    const peak = Math.max(...daily),
+      peakDay = daily.indexOf(peak);
+    $('#peak').textContent =
+      '统计期内单日最高为 ' +
+      peak +
+      ' 次，出现在 ' +
+      shortDate(peakDay) +
+      '。拖动图中的圆点可查看每天的数据。';
+    function point() {
+      const i = Number(input.value),
+        x = (i / end) * 460,
+        y = 165 - (total ? sums[i] / sums[end] : daily[i] / peak) * 153;
+      $('#day').textContent = shortDate(i) + (total ? ' 累计下载' : ' 当日下载');
+      $('#value').textContent = format(total ? sums[i] : daily[i]);
+      input.setAttribute('aria-valuetext', $('#day').textContent + ' ' + $('#value').textContent + ' 次');
+      $('.marker').setAttribute('transform', 'translate(' + x + ',' + y + ')');
+      $('.marker path').setAttribute('d', 'M0 0 V' + (165 - y));
+    }
+    function draw() {
+      const line = pathFor(total ? sums : daily, 460, 153, total ? sums[end] : peak);
+      chart.innerHTML =
+        '<defs><linearGradient id="glow" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".27"/><stop offset="1" stop-color="currentColor" stop-opacity=".015"/></linearGradient></defs><path d="M0 12H460 M0 63H460 M0 114H460 M0 165H460" stroke="var(--line)" stroke-dasharray="4 3"/><g transform="translate(0 12)"><path d="' +
+        line +
+        ' V153H0Z" fill="url(#glow)"/><path class="tracing" pathLength="1" d="' +
+        line +
+        '" fill="none" stroke="currentColor" stroke-width="2.7" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></g><g class="marker"><path stroke="currentColor" stroke-dasharray="4 3"/><circle r="10" fill="currentColor" opacity=".16"/><circle r="5.4" stroke="var(--bg)" stroke-width="2" fill="currentColor"/></g>';
+      point();
+    }
+    $$('[data-series]').forEach(
+      (b) =>
+        (b.onclick = () => {
+          total = b.dataset.series === 'all';
+          setPressed('[data-series]', b);
+          draw();
+        }),
+    );
+    input.oninput = point;
+    input.onpointermove = (e) => {
+      if (e.pointerType !== 'mouse' || e.buttons) return;
+      const r = chart.getBoundingClientRect();
+      input.value = Math.round(((e.clientX - r.left) / r.width) * end);
+      point();
+    };
+    draw();
+  }
+  $$('[data-insight]').forEach((b) => {
+    b.setAttribute('aria-haspopup', 'dialog');
+    b.addEventListener('click', (e) => {
+      if ((e.ctrlKey || e.shiftKey || e.metaKey || e.altKey) && b.matches('a')) return;
+      e.preventDefault();
+      const type = b.dataset.insight,
+        [title, content] = insights[type];
+      display('<div class="kicker">DeepRead · 开源足迹</div><h2 id="popTitle">' + title + '</h2>' + content);
+      if (type === 'downloads') plot();
+      if (type === 'benchmark')
+        $('#to-method').onclick = () => {
+          pop.close();
+          const method = $('[data-lab="method"]');
+          method.click();
+          method.focus({ preventScroll: true });
+        };
+    });
+  });
+  // Only animate once, leaving exact, screen-reader-friendly values in the document.
+  if ('IntersectionObserver' in window) {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (!entry.isIntersecting) return;
+          observer.unobserve(entry.target);
+          entry.target.classList.add('arrived');
+        });
+      },
+      { threshold: 0.22 },
+    );
+    $$('.metrics,.research-updates').forEach((el) => observer.observe(el));
+    $$(pieces).forEach((el) => reveals.observe(el));
+  }
+
+  // Keep the overview, detail view and keyboard order in sync.
+  const topics = $$('#questions .topic');
+  function readTopic(index) {
+    const topic = topics[index],
+      title = topic.querySelector('button').textContent.trim();
+    const nextIndex = (index + 1) % topics.length;
+    const nextTitle = topics[nextIndex].querySelector('button').textContent.trim();
+    const heading = document.createElement('div');
+    heading.className = 'topic-head';
+    const cover = topic.querySelector('img').cloneNode();
+    cover.loading = 'eager';
+    heading.append(cover);
+    const text = document.createElement('div');
+    text.innerHTML = '<div class="kicker">Research</div><h2 id="popTitle"></h2>';
+    text.querySelector('h2').textContent = title;
+    heading.append(text);
+    const container = document.createElement('div');
+    container.className = 'topic-view';
+    container.append(
+      heading,
+      topic.querySelector('p').cloneNode(true),
+      topic.querySelector('template').content.cloneNode(true),
+    );
+    const question = container.querySelector('p');
+    question.removeAttribute('id');
+    question.className = 'topic-question';
+    const next = document.createElement('button');
+    next.type = 'button';
+    next.className = 'next-topic';
+    next.innerHTML = '<span>下一个方向</span><strong></strong>';
+    next.querySelector('strong').textContent = nextTitle;
+    next.append(topic.querySelector('svg').cloneNode(true));
+    next.onclick = () => readTopic(nextIndex);
+    container.append(next);
+    const evidence = container.querySelector('a');
+    if (evidence.getAttribute('href').startsWith('#')) {
+      evidence.onclick = () => {
+        pop.close();
+        if (evidence.hash === '#lab') $('[data-lab="runs"]').click();
+      };
+    }
+    display(container);
+  }
+  topics.forEach((topic, i) => (topic.querySelector('button').onclick = () => readTopic(i)));
+
   function legacy() {
     const id = location.hash.slice(1),
       old = { examples: 'library', roadmap: 'research', join: 'community', quality: 'lab' };
@@ -433,8 +836,5 @@
   }
   legacy();
   window.addEventListener('hashchange', legacy);
-  try {
-    if (localStorage.getItem('dr-theme') === 'dark') setTheme('dark');
-  } catch {}
-  if (document.documentElement.dataset.theme !== 'dark') window.paintDeepRead?.();
+  setTheme(document.documentElement.dataset.theme);
 })();
