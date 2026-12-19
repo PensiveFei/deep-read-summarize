@@ -73,7 +73,7 @@ test('website: reject gaps, stale responses, wrong sources, malformed dates and 
   assert.throws(() => refresh('other page', github, series(), now));
 });
 
-function fixture({ source = page(), live = source, fail = '' } = {}) {
+function fixture({ source = page(), live = source, fail = '', automatic = false, stuck = false } = {}) {
   const writes = [];
   async function request(url, options) {
     const auth = options.headers?.Authorization;
@@ -82,13 +82,18 @@ function fixture({ source = page(), live = source, fail = '' } = {}) {
     const method = options.method || 'GET';
     const ok = !fail || !(method + ' ' + url).includes(fail);
     if (method !== 'GET') writes.push({ method, url, body: options.body && JSON.parse(options.body) });
+    if (ok && method === 'PUT') {
+      source = Buffer.from(JSON.parse(options.body).content, 'base64').toString();
+      if (automatic) live = source;
+    }
+    if (ok && method === 'POST' && !stuck) live = source;
     const value = url.includes('api.npmjs.org') ? series()
       : method === 'PUT' ? { commit: { html_url: 'test-commit' } }
       : url.includes('/contents/') ? { content: Buffer.from(source).toString('base64'), sha: 'previous' }
       : github;
     return { ok, status: ok ? 200 : 503, json: async () => value, text: async () => live };
   }
-  return { writes, execute: () => run('test-only', request, now) };
+  return { writes, execute: () => run('test-only', { request, now, log() {}, async wait() {} }) };
 }
 
 test('website: update only gh-pages/index.html with an optimistic SHA check, then request Pages', async () => {
@@ -111,6 +116,15 @@ test('website: skip unchanged deployments and repair a missed build without anot
   const repair = fixture({ source, live: page() });
   await repair.execute();
   assert.deepEqual(repair.writes.map(w => w.method), ['POST']);
+});
+
+test('website: avoid duplicate builds and fail if the expected data never goes live', async () => {
+  const auto = fixture({ automatic: true });
+  await auto.execute();
+  assert.deepEqual(auto.writes.map(w => w.method), ['PUT']);
+  const stale = fixture({ stuck: true });
+  await assert.rejects(stale.execute, /did not publish/);
+  assert.deepEqual(stale.writes.map(w => w.method), ['PUT', 'POST']);
 });
 
 test('website: an API failure preserves the snapshot and a failed write cannot deploy', async () => {

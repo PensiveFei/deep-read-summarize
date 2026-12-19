@@ -50,7 +50,8 @@ function refresh(html, github, npm, now) {
   return html.replace(marker + raw, marker + JSON.stringify(next));
 }
 
-async function run(token, request = fetch, now = Date.now()) {
+async function run(token, { request = fetch, now = Date.now(), log = console.log,
+  wait = require('node:timers/promises').setTimeout } = {}) {
   if (!token) throw Error('Missing workflow token');
   async function get(url, options = {}) {
     const res = await request(url, { redirect: 'error', signal: AbortSignal.timeout(25000), ...options });
@@ -74,25 +75,44 @@ async function run(token, request = fetch, now = Date.now()) {
   const html = Buffer.from(page.content, 'base64').toString('utf8');
   const next = refresh(html, github, npm, now);
   const { data, raw } = readPage(next);
-  console.log('GitHub stars %d, forks %d. npm through %s: %d downloads.',
+  log('GitHub stars %d, forks %d. npm through %s: %d downloads.',
     data.stars, data.forks, npm.end, data.daily.reduce((a, b) => a + b, 0));
-  const live = async () => readPage(await (await get(site + '?stats=' + page.sha, { cache: 'no-store' })).text()).raw;
+  // A Contents API write may already have queued a Pages deployment. Check
+  // the public snapshot before requesting another build or claiming success.
+  let probe = 0;
+  async function published() {
+    const pageURL = site + '?stats=' + now + '-' + probe++;
+    const response = await get(pageURL, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    return (await response.text()).includes(marker + raw + '</script>');
+  }
+  async function waitForSite() {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await wait(15000);
+      if (await published()) return true;
+    }
+    return false;
+  }
   if (html !== next) {
     const saved = await api('/contents/index.html', 'PUT', {
       branch: 'gh-pages', sha: page.sha, message: 'site: refresh GitHub and npm metrics',
       content: Buffer.from(next).toString('base64'),
     });
-    console.log('Saved ' + saved.commit.html_url);
-  } else if (await live() === raw) {
-    console.log('Published data unchanged. No commit or deployment needed.');
+    log('Saved ' + saved.commit.html_url);
+    if (await waitForSite()) {
+      log('Verified the automatic Pages deployment.');
+      return;
+    }
+  } else if (await published()) {
+    log('Published data unchanged. No commit or deployment needed.');
     return;
-  } else {
-    console.log('Retrying a previously unpublished snapshot.');
   }
 
-  // Commits made by GITHUB_TOKEN do not start a branch-based Pages build.
+  // A token-authored push is not guaranteed to trigger a build. A later run
+  // also reaches this fallback if a previous deployment never finished.
   await api('/pages/builds', 'POST');
-  console.log('Requested a Pages build.');
+  log('Requested a Pages build for an unpublished snapshot.');
+  if (!await waitForSite()) throw Error('Pages did not publish the expected metrics in time');
+  log('Verified the requested Pages deployment.');
 }
 
 if (require.main === module) {
