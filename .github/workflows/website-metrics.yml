@@ -1,0 +1,39 @@
+name: Refresh website metrics
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/website-metrics.yml
+      - .github/scripts/website-metrics.cjs
+
+permissions: {}
+
+concurrency:
+  group: website-metrics
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: github.repository == 'PensiveFei/deep-read-summarize' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            tests
+      - name: Check snapshot and publishing logic offline
+        run: node --test tests/website-metrics.test.js
+      - name: Refresh GitHub and npm metrics on gh-pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/website-metrics.cjs
