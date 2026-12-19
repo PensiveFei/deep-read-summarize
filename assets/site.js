@@ -615,22 +615,40 @@
     display(
       '<div class="kicker">DeepRead</div><h2 id="popTitle">官网二维码</h2><img class="qrimage" src="assets/deepread-showcase-qr.png" alt="官网二维码"><p class="small"><a href="https://pensivefei.github.io/deep-read-summarize/">https://pensivefei.github.io/deep-read-summarize/</a></p><a class="btn main" href="assets/deepread-showcase-qr.png" download="DeepRead-GitHub-Pages-QR.png">下载二维码</a>',
     );
-  // Frozen to the last complete UTC day in this snapshot. The site never makes a background request.
-  const daily = [
-    311, 38, 30, 30, 163, 34, 24, 289, 100, 35, 32, 38, 27, 44, 19, 35, 22, 26, 38, 26, 183, 69, 56, 45, 38,
-    35, 25, 44, 22, 28, 35, 27, 26, 26, 178, 70, 34, 47, 212, 109, 109, 90, 88, 79, 70, 258, 109, 104, 102,
-    76, 247, 260, 162, 334, 311, 286, 186, 418, 534, 576, 560, 402, 360, 433, 498, 476, 295, 285, 321, 223,
-    181, 157, 368, 203, 221, 198, 323, 206, 219, 173, 196, 396, 434, 467, 188, 189, 343, 212, 445, 210, 361,
-    203, 366, 195, 179, 143, 129, 129, 127, 115, 108, 289, 135, 139, 211, 119, 155, 99, 305, 167, 358, 171,
-    122, 325, 242, 430, 302, 428, 334,
-  ];
+  // The scheduled workflow embeds one consistent snapshot. No visitor API requests.
+  const { start: firstDay, daily, stars, forks, updated } = JSON.parse($('#impact-data').textContent);
   const sums = [];
   daily.forEach((qty, i) => sums.push(qty + (sums[i - 1] || 0)));
   const end = daily.length - 1;
   const format = (n) => n.toLocaleString('en-US');
-  const shortDate = (i) => new Date(Date.UTC(2026, 7, 21 + i)).toISOString().slice(5, 10).replace('-', '.');
+  const isoDay = (i) => new Date(Date.parse(firstDay) + i * 86400000).toISOString().slice(0, 10);
+  const dateLabel = (day) => day.replaceAll('-', '.');
+  const shortDate = (i) => dateLabel(isoDay(i)).slice(5);
+  const lastDay = isoDay(end);
+  const pointDate = (i) => firstDay.slice(0, 4) === lastDay.slice(0, 4) ? shortDate(i) : dateLabel(isoDay(i));
   const dataHome = 'https://github.com/PensiveFei/deep-read-summarize';
-  const npmStats = 'https://api.npmjs.org/downloads/range/2026-08-21:2026-12-17/deep-read-summarize';
+  const npmRange = (from, to) =>
+    'https://api.npmjs.org/downloads/range/' + isoDay(from) + ':' + isoDay(to) + '/deep-read-summarize';
+  // Keep each link inside npm's single-package range limit, including after the first year.
+  const sources = [];
+  for (let from = 0; from <= end; from += 365) {
+    const to = Math.min(from + 364, end);
+    const label = end < 365 ? '查看 npm 每日原始数据' : 'npm 原始数据 ' + dateLabel(isoDay(from)) + ' – ' + dateLabel(isoDay(to));
+    sources.push('<a class="link" href="' + npmRange(from, to) + '">' + label + '</a>');
+  }
+  const ticks = Array.from({ length: 5 }, (_, i) => {
+    const offset = Math.round((end * i) / 4);
+    const day = isoDay(offset);
+    const label = end < 365 ? shortDate(offset) : day.slice(0, 7).replace('-', '.');
+    return '<span title="' + day + '">' + label + '</span>';
+  }).join('');
+  const downloadsLink = $('a[data-insight="downloads"]');
+  downloadsLink.href = npmRange(Math.max(0, end - 364), end);
+  $('#npm-count').textContent = format(sums[end]);
+  $('#star-count').textContent = format(stars);
+  downloadsLink.setAttribute('aria-label', 'npm 下载次数 ' + format(sums[end]) + '，查看每日下载趋势');
+  $('a[data-insight="stars"]').setAttribute('aria-label', 'Github star ' + format(stars) + '，查看仓库数据与社区收录');
+  $('#metrics-date').textContent = 'npm 下载至 ' + dateLabel(lastDay) + ' · GitHub 更新于 ' + dateLabel(updated) + ' · ';
   const benchmarkURL = dataHome + '/blob/v0.9.1/benchmarks/quality/README.md';
   function pathFor(list, w, h, ceiling) {
     return list
@@ -674,17 +692,20 @@
         end +
         '" value="' +
         end +
-        '" aria-label="选择统计日期，左右键逐日切换"></div><div class="ticks"><span>08.21</span><span>09.20</span><span>10.19</span><span>11.18</span><span>12.17</span></div><p class="small" id="peak"></p><p class="small">统计期为 2026.08.21 至 12.17，按 UTC 自然日计算。重复安装和自动化流程都可能计入包下载次数，无法据此推算实际用户数。</p><a class="link" href="' +
-        npmStats +
-        '">查看 npm 每日原始数据</a>',
+        '" aria-label="选择统计日期，左右键逐日切换"></div><div class="ticks">' +
+        ticks +
+        '</div><p class="small" id="peak"></p><p class="small">统计期为 ' +
+        dateLabel(firstDay) + ' 至 ' + dateLabel(lastDay) +
+        '，按 UTC 自然日计算。重复安装和自动化流程都可能计入包下载次数，无法据此推算实际用户数。</p>' +
+        sources.join('<br>'),
     ],
     stars: [
       'GitHub 与社区',
-      '<div class="gh-numbers"><div><strong>94</strong>Github star</div><div><strong>9</strong>仓库分叉</div></div><p>截至 2026.12.18，DeepRead 已收录在 DSH 社区插件目录中。你可以从使用指南开始，也可以参与公开讨论，提出希望改进的功能。</p><div class="actions"><a class="btn main" href="' +
+      '<div class="gh-numbers"><div><strong>' + format(stars) + '</strong>Github star</div><div><strong>' + format(forks) + '</strong>仓库分叉</div></div><p>截至 2026.12.18，DeepRead 已收录在 DSH 社区插件目录中。你可以从使用指南开始，也可以参与公开讨论，提出希望改进的功能。</p><div class="actions"><a class="btn main" href="' +
         dataHome +
         '/stargazers">查看 Github star</a><a class="btn light" href="https://github.com/dshworks/awesome-dsh-plugins/blob/1866e7c1660a8602cf4320dda9467890b2bb4f50/README.md#knowledge--research">查看社区收录</a></div><p class="small"><a href="' +
         dataHome +
-        '/forks">查看仓库分叉</a> · 统计为当日快照，实时数字可能变化。</p>',
+        '/forks">查看仓库分叉</a> · 数据更新于 ' + dateLabel(updated) + '（UTC），实时数字可能变化。</p>',
     ],
     versions: ['从插件到精读引擎', versionTimeline()],
     benchmark: [
@@ -709,13 +730,13 @@
       '统计期内单日最高为 ' +
       peak +
       ' 次，出现在 ' +
-      shortDate(peakDay) +
+      pointDate(peakDay) +
       '。拖动图中的圆点可查看每天的数据。';
     function point() {
       const i = Number(input.value),
         x = (i / end) * 460,
         y = 165 - (total ? sums[i] / sums[end] : daily[i] / peak) * 153;
-      $('#day').textContent = shortDate(i) + (total ? ' 累计下载' : ' 当日下载');
+      $('#day').textContent = pointDate(i) + (total ? ' 累计下载' : ' 当日下载');
       $('#value').textContent = format(total ? sums[i] : daily[i]);
       input.setAttribute('aria-valuetext', $('#day').textContent + ' ' + $('#value').textContent + ' 次');
       $('.marker').setAttribute('transform', 'translate(' + x + ',' + y + ')');

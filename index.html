@@ -29,7 +29,7 @@
     <link rel="icon" href="assets/mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="assets/styles.css?v=c6b00dd8dc" />
     <script defer src="assets/art.js?v=49b6fdff67"></script>
-    <script defer src="assets/site.js?v=1a3a133b85"></script>
+    <script defer src="assets/site.js?v=3fb0bdfcc4"></script>
   </head>
   <body>
     <a href="#main-content" class="skip">跳到正文</a>
@@ -130,14 +130,14 @@
           </div>
         </div>
         <div class="wrap impact" id="impact" role="group" aria-label="开源成果">
+          <script type="application/json" id="impact-data">{"start":"2026-08-21","daily":[311,38,30,30,163,34,24,289,100,35,32,38,27,44,19,35,22,26,38,26,183,69,56,45,38,35,25,44,22,28,35,27,26,26,178,70,34,47,212,109,109,90,88,79,70,258,109,104,102,76,247,260,162,334,311,286,186,418,534,576,560,402,360,433,498,476,295,285,321,223,181,157,368,203,221,198,323,206,219,173,196,396,434,467,188,189,343,212,445,210,361,203,366,195,179,143,129,129,127,115,108,289,135,139,211,119,155,99,305,167,358,171,122,325,242,430,302,428,334],"stars":94,"forks":9,"updated":"2026-12-18"}</script>
           <div class="metrics">
             <a
               class="metric"
-              href="https://api.npmjs.org/downloads/range/2026-08-21:2026-12-17/deep-read-summarize"
+              href="https://api.npmjs.org/downloads/range/last-year/deep-read-summarize"
               data-insight="downloads"
               title="查看每日下载趋势"
-              aria-label="npm 下载次数 22,637，查看每日下载趋势"
-              ><span class="amount">22,637<span class="spark" aria-hidden="true"></span></span
+              ><span class="amount"><span id="npm-count"></span><span class="spark" aria-hidden="true"></span></span
               ><span class="m-label"
                 ><svg
                   viewBox="0 0 24 24"
@@ -156,8 +156,7 @@
               href="https://github.com/PensiveFei/deep-read-summarize/stargazers"
               data-insight="stars"
               title="查看仓库数据与社区收录"
-              aria-label="Github star 94，查看仓库数据与社区收录"
-              ><span class="amount">94</span
+              ><span class="amount" id="star-count"></span
               ><span class="m-label"
                 ><svg
                   viewBox="0 0 24 24"
@@ -216,7 +215,7 @@
             >
           </div>
           <div class="asof">
-            <span>npm 下载统计至 2026.12.17，其他数据截至 12.18</span
+            <span><span id="metrics-date"></span>版本与样本截至 2026.12.18</span
             ><button data-insight="downloads">查看趋势与来源</button>
           </div>
         </div>
