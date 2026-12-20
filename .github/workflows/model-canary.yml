@@ -1,6 +1,6 @@
 name: Model canary
 
-# 真实模型金丝雀：每晚用 DEEPSEEK_API_KEY 跑一次「提示词 → 真实模型 → 校验器」。
+# 真实模型金丝雀：每 3 天用 DEEPSEEK_API_KEY 跑一次「提示词 → 真实模型 → 校验器」。
 # 它不覆盖 DSH 编排（分块/并行/重试），那条在 e2e-dsh.yml 里；这里只回答一个问题：
 # 上游模型变了之后，我们的提示词还能不能产出通过我们自己检查的笔记。
 #
@@ -9,7 +9,7 @@ name: Model canary
 
 on:
   schedule:
-    # 每天 03:17 UTC（北京时间 11:17），避开整点的排队高峰
+    # 每天 03:17 UTC（北京时间 11:17）检查；只在 3 天周期内调用真实模型
     - cron: '17 3 * * *'
   workflow_dispatch:
     inputs:
@@ -43,11 +43,21 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
-      - name: Decide whether a key is available
+      - name: Decide whether to run the live model
         id: gate
         env:
           KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: |
+          # Use elapsed UTC days, not a day-of-month cron that resets monthly.
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+            anchor_day=$(( $(date -u -d '2026-12-19 00:00:00 UTC' +%s) / 86400 ))
+            today=$(( $(date -u +%s) / 86400 ))
+            if (( (today - anchor_day) % 3 != 0 )); then
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              echo "Scheduled canary: off-cycle day; skipped live model." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
           if [ -z "$KEY" ]; then
             echo "::warning title=canary skipped::DEEPSEEK_API_KEY 未配置，本次没有真实调用"
             {
