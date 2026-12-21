@@ -1,4 +1,6 @@
-# deep-read-summarize
+# DeepRead
+
+DeepRead is the display name. The repository and DSH plugin remain `deep-read-summarize`; install with `dsh plugin --profile desktop add deep-read-summarize`.
 
 **[DeepRead website](https://pensivefei.github.io/deep-read-summarize/)** · [English](https://github.com/PensiveFei/deep-read-summarize/blob/main/README.en.md) | [简体中文](https://github.com/PensiveFei/deep-read-summarize/blob/main/README.md)
 
