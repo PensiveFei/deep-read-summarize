@@ -1,4 +1,6 @@
-# deep-read-summarize
+# DeepRead
+
+DeepRead 是项目的展示名称；`deep-read-summarize` 仍是仓库名和 DSH 插件标识。安装时继续使用 `dsh plugin --profile desktop add deep-read-summarize`。
 
 **[DeepRead 官网](https://pensivefei.github.io/deep-read-summarize/)** · [English](https://github.com/PensiveFei/deep-read-summarize/blob/main/README.en.md) | 简体中文
 
