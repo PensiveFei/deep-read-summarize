@@ -1,0 +1,62 @@
+name: DeepRead weekly note
+
+on:
+  schedule:
+    # Monday 06:37 in Asia/Shanghai. Avoid the top of the hour.
+    - cron: '37 22 * * 0'
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/weekly-note.yml
+      - .github/scripts/weekly-note.cjs
+      - notes/weekly/sources.json
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: weekly-note
+  cancel-in-progress: false
+
+jobs:
+  library:
+    if: github.repository == 'PensiveFei/deep-read-summarize' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      actions: read
+      contents: write
+      pages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Test selection, quality gates and publishing offline
+        run: node --test tests/weekly-note.test.js
+      - name: Check configuration without sending a model request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAS_KEY: ${{ secrets.DEEPSEEK_API_KEY != '' }}
+        run: |
+          test "$HAS_KEY" = true || { echo "::error::Missing DEEPSEEK_API_KEY"; exit 1; }
+          node .github/scripts/weekly-note.cjs prepare
+      - name: Read one source with DeepRead Core and deepseek-flash
+        if: github.event_name == 'schedule' && github.run_attempt == '1'
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: node .github/scripts/weekly-note.cjs read
+      - name: Retain the result for review
+        if: always() && github.event_name == 'schedule' && github.run_attempt == '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: weekly-note-${{ github.run_id }}
+          path: e2e-artifacts/weekly/report.json
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Publish approved notes and reconcile the website
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/weekly-note.cjs publish

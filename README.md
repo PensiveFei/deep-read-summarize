@@ -22,7 +22,7 @@ DeepRead 是项目的展示名称；`deep-read-summarize` 仍是仓库名和 DSH
 
 ## 看看笔记
 
-[进入笔记馆](notes/README.md) · 按同一份材料对照不同版本的笔记，查看关键数字、引文和时间戳的核对记录。
+[进入笔记馆](notes/README.md) · 阅读每周新笔记，也可以对照同一份材料的不同版本，回查关键数字、引文和时间戳。
 
 2026 年 12 月 18 日，我们在 DSH 中用 DeepRead 0.9.0 和 **DeepSeek V4.1 Flash**（`deepseek-flash`）精读了两篇论文全文和一场讲座的英文自动字幕。
 
