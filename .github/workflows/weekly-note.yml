@@ -24,6 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     permissions:
+      actions: read
       contents: write
       pages: write
     steps:
@@ -37,6 +38,7 @@ jobs:
         run: node --test tests/weekly-note.test.js
       - name: Check configuration without sending a model request
         env:
+          GH_TOKEN: ${{ github.token }}
           HAS_KEY: ${{ secrets.DEEPSEEK_API_KEY != '' }}
         run: |
           test "$HAS_KEY" = true || { echo "::error::Missing DEEPSEEK_API_KEY"; exit 1; }

@@ -22,7 +22,7 @@ This third-party plugin runs in [DeepSeek Harness (DSH)](https://github.com/deep
 
 ## See the notes
 
-[Browse the note gallery](notes/README.md) to compare Chinese notes on the same sources across versions and check the numbers, quotations and timestamps.
+[Browse the note gallery](notes/README.md) to read weekly Chinese notes, compare versions of the same material and check the numbers, quotations and timestamps.
 
 On December 18, 2026, DeepRead 0.9.0 used **DeepSeek V4.1 Flash** (`deepseek-flash`) in DSH to read two full papers and the English auto-captions for Andrej Karpathy’s talk.
 

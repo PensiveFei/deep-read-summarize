@@ -1,0 +1,98 @@
+[
+  {
+    "slug": "open-llm-leaderboard-drop",
+    "topic": "DROP 评测复盘",
+    "question": "小数点为什么会让模型的正确答案丢分？",
+    "ref": "cd63916631203ca50e410485108b05d42fe76fff"
+  },
+  {
+    "slug": "chat-templates",
+    "topic": "聊天模板",
+    "question": "同一段对话，换个格式为什么就会影响模型表现？",
+    "ref": "cd63916631203ca50e410485108b05d42fe76fff"
+  },
+  {
+    "slug": "beating-gaia",
+    "topic": "代码智能体与 GAIA",
+    "question": "把工具调用写成代码，能解决哪些多步任务？",
+    "ref": "cd63916631203ca50e410485108b05d42fe76fff"
+  },
+  {
+    "slug": "kv-cache-quantization",
+    "topic": "KV 缓存量化",
+    "question": "上下文变长后，显存省在了哪里？",
+    "ref": "cd63916631203ca50e410485108b05d42fe76fff"
+  },
+  {
+    "slug": "docmatix",
+    "topic": "Docmatix 文档问答",
+    "question": "如何用现有文档生成训练所需的问答对？",
+    "ref": "cd63916631203ca50e410485108b05d42fe76fff"
+  },
+  {
+    "slug": "matryoshka",
+    "topic": "可变维度的文本嵌入",
+    "question": "同一个向量截短后，检索效果还能保留多少？",
+    "ref": "cd63916631203ca50e410485108b05d42fe76fff"
+  },
+  {
+    "slug": "open-llm-leaderboard-mmlu",
+    "topic": "MMLU 评测方法",
+    "question": "为什么同一模型在同一套题上会有不同成绩？",
+    "ref": "cd63916631203ca50e410485108b05d42fe76fff"
+  },
+  {
+    "slug": "unified-tool-use",
+    "topic": "大模型工具调用",
+    "question": "从函数签名到工具返回值，对话模板传递了什么？",
+    "ref": "cd63916631203ca50e410485108b05d42fe76fff"
+  },
+  {
+    "slug": "from-files-to-chunks",
+    "topic": "文件的内容分块",
+    "question": "在文件开头插入一行，后面的数据块还能复用吗？",
+    "ref": "cd63916631203ca50e410485108b05d42fe76fff"
+  },
+  {
+    "slug": "rlhf",
+    "topic": "从人类反馈中学习",
+    "question": "人的偏好排序如何变成训练信号？",
+    "ref": "cd63916631203ca50e410485108b05d42fe76fff"
+  },
+  {
+    "slug": "dpo-trl",
+    "topic": "直接偏好优化",
+    "question": "DPO 怎样利用一对回答微调语言模型？",
+    "ref": "cd63916631203ca50e410485108b05d42fe76fff"
+  },
+  {
+    "slug": "assisted-generation",
+    "topic": "辅助生成",
+    "question": "让小模型先猜，什么时候能加快大模型解码？",
+    "ref": "cd63916631203ca50e410485108b05d42fe76fff"
+  },
+  {
+    "slug": "smollm",
+    "topic": "SmolLM 的训练数据",
+    "question": "训练小模型时，作者怎样筛选和搭配数据？",
+    "ref": "cd63916631203ca50e410485108b05d42fe76fff"
+  },
+  {
+    "slug": "open-source-llms-as-agents",
+    "topic": "开源模型与智能体",
+    "question": "怎样分辨智能体在哪个环节选错了工具？",
+    "ref": "cd63916631203ca50e410485108b05d42fe76fff"
+  },
+  {
+    "slug": "lora",
+    "topic": "LoRA 与扩散模型",
+    "question": "为什么只保存很少的参数也能分享微调结果？",
+    "ref": "cd63916631203ca50e410485108b05d42fe76fff"
+  },
+  {
+    "slug": "transformers-design-philosophy",
+    "topic": "Transformers 的代码设计",
+    "question": "为什么有些模型实现宁可保留重复代码？",
+    "ref": "cd63916631203ca50e410485108b05d42fe76fff"
+  }
+]
