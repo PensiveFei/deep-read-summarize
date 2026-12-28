@@ -1,1 +1,9 @@
-[]
+[
+  {
+    "slug": "open-llm-leaderboard-drop",
+    "topic": "DROP 评测复盘",
+    "question": "小数点为什么会让模型的正确答案丢分？",
+    "ref": "cd63916631203ca50e410485108b05d42fe76fff",
+    "date": "2026-12-28"
+  }
+]

@@ -5,7 +5,9 @@
 每周一用 DeepRead Core 和官方 `deepseek-flash` 精读一篇公开文章。收录前检查正文覆盖、关键引文和行号。自动检查仍可能漏掉事实错误，阅读时可沿链接回到原文。
 
 <!-- weekly:start -->
-首篇选题是 [DROP 评测复盘](https://github.com/huggingface/blog/blob/cd63916631203ca50e410485108b05d42fe76fff/zh/open-llm-leaderboard-drop.md)。小数点为什么会让模型的正确答案丢分？
+| 日期 | 精读笔记 | 阅读问题 | 出处 |
+| --- | --- | --- | --- |
+| 2026-12-28 | [DROP 评测复盘](weekly/2026-12-28-open-llm-leaderboard-drop.md) | 小数点为什么会让模型的正确答案丢分？ | [原文](https://github.com/huggingface/blog/blob/cd63916631203ca50e410485108b05d42fe76fff/zh/open-llm-leaderboard-drop.md) |
 <!-- weekly:end -->
 
 [选题和收录标准](weekly/README.md) · [运行记录](https://github.com/PensiveFei/deep-read-summarize/actions/workflows/weekly-note.yml)
