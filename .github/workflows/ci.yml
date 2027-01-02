@@ -8,6 +8,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      apple_silicon:
+        description: '用 Apple Silicon 代替 Intel 运行 macOS 测试'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -79,7 +85,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macos-latest 指向 ARM64，曾多次在分配机器前超时。两个架构运行相同的测试。
+        os:
+          - ubuntu-latest
+          - ${{ inputs.apple_silicon && 'macos-26' || 'macos-26-intel' }}
+          - windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
